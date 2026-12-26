@@ -1,0 +1,34 @@
+{
+  "name": "three-kingdoms-td",
+  "version": "1.0.0",
+  "description": "三國守城錄：墨卷群雄 — 單機免安裝水墨三國塔防遊戲（48 名將自由編隊）",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.threekingdoms.td",
+    "productName": "三國守城錄-墨卷群雄",
+    "files": [
+      "index.html",
+      "css/**/*",
+      "src/**/*",
+      "assets/**/*",
+      "electron/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "${productName}-${version}-portable.exe"
+    }
+  }
+}
