@@ -574,7 +574,7 @@ export class GameEngine {
   // ==================== Economy & Waves ====================
   getInterestPreview() {
     const rate = 0.10 + (this.metaMods.interestBonus || 0) + (this.decreeMod.interestBonus || 0);
-    const cap = Math.round(180 + (this.decreeMod.interestCapBonus || 0));
+    const cap = Math.round(120 + (this.decreeMod.interestCapBonus || 0));
     return Math.min(cap, Math.floor(this.gold * rate));
   }
 
@@ -602,7 +602,7 @@ export class GameEngine {
     if (!this.canCallEarlyWave()) return;
     if (this.waitingForFirstWave) {
       this.waitingForFirstWave = false;
-      this.vfx.spawnCalligraphy(BASE_W / 2, 155, '戰鼓擂響！', '#fef08a', '#7f1d1d', 30, 1.05);
+      this.vfx.spawnCalligraphy(BASE_W / 2, 155, '戰鼓擂響！', '#fef08a', '#7f1d1d', 34, 1.1);
       this.launchNextWave();
       return;
     }
@@ -615,7 +615,7 @@ export class GameEngine {
     for (const s of Object.values(this.stratagems)) {
       s.cd = Math.max(0, s.cd - 3);
     }
-    this.vfx.spawnText(BASE_W * 0.5, 92, `提前迎戰 +${bonus} 軍餉・全軍+20怒氣・計策-3秒`, '#fde047', 17, 1.35);
+    this.vfx.spawnText(BASE_W * 0.5, 92, `提前迎戰 +${bonus} 軍餉・全軍+20怒氣・計策-3秒`, '#fde047', 19, 1.35);
     audio.playCoin();
     this.launchNextWave();
   }
@@ -633,6 +633,7 @@ export class GameEngine {
     this.waveCooldown = 0;
     this.waveInProgress = true;
 
+    const waveAtkScale = wave.atkScale || Math.max(1, Math.pow(wave.hpScale || 1, 0.8));
     let tOffset = 0;
     for (const grp of wave.groups) {
       const start = grp.delay || 0;
@@ -643,6 +644,7 @@ export class GameEngine {
           time: start + i * (grp.interval || 1.0) + tOffset,
           hpScale: wave.hpScale || 1,
           spdScale: wave.spdScale || 1,
+          atkScale: waveAtkScale,
         });
       }
       tOffset += 0.18;
@@ -970,6 +972,7 @@ export class GameEngine {
       stunTimer: 0,
       shredTimer: 0,
       armorShred: 0,
+      lastHitTime: -10,
       blocking: [],
       // Traits & boss seals
       summonTimer: gen.trait?.type === 'summon' ? Math.min(4.0, (gen.trait.interval || 9) * 0.5) : 0,
@@ -2077,56 +2080,57 @@ export class GameEngine {
     const skill = boss.def.bossSkill;
     audio.playBossSkill?.();
 
+    const bAtk = boss.atkScale || 1;
     if (skill === 'red_hare_charge') {
       audio.playNamedSfx?.('bridge_roar', 0.78);
       this.vfx.addShake(11);
       this.vfx.spawnShockwave(boss.x, boss.y, 155, '#ef4444', 0.55, 9, true);
-      this.vfx.spawnCalligraphy(boss.x, boss.y - 68, '赤兔奔襲！', '#fecaca', '#7f1d1d', 26, 1.15);
+      this.vfx.spawnCalligraphy(boss.x, boss.y - 68, '赤兔奔襲！', '#fecaca', '#7f1d1d', 30, 1.15);
       this.releaseAllBlockedEnemy(boss);
       for (const t of this.towers) {
         if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(t.x - boss.x, t.y - boss.y) <= 155) {
           t.stunTimer = Math.max(t.stunTimer, 2.0);
-          this.damageVanguard(t, (boss.def.meleeDmg || 55) * 1.45);
+          this.damageVanguard(t, (boss.def.meleeDmg || 55) * 1.45 * bAtk);
         }
       }
     } else if (skill === 'cleave_roar') {
       this.vfx.addShake(8);
       this.vfx.spawnSlash(boss.x, boss.y, boss.facing === 1 ? 0 : Math.PI, 105, '#f97316', 18, 0.35);
-      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '碎甲重斬！', '#fdba74', '#7c2d12', 24, 1.0);
+      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '碎甲重斬！', '#fdba74', '#7c2d12', 28, 1.0);
       for (const t of this.towers) {
         if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(t.x - boss.x, t.y - boss.y) <= 115) {
           t.armorShred = 0.25;
           t.shredTimer = 4.5;
-          this.damageVanguard(t, (boss.def.meleeDmg || 48) * 2.1);
+          this.damageVanguard(t, (boss.def.meleeDmg || 48) * 2.1 * bAtk);
         }
       }
     } else if (skill === 'unyielding_shield') {
       boss.shield = Math.max(boss.shield || 0, Math.round(boss.maxHp * 0.16));
       this.vfx.spawnRing(boss.x, boss.y, 118, '#60a5fa', 0.52, 7);
-      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '剛烈護體！', '#bfdbfe', '#1e3a8a', 24, 1.05);
+      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '剛烈護體！', '#bfdbfe', '#1e3a8a', 28, 1.05);
       for (const t of this.towers) {
         if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(t.x - boss.x, t.y - boss.y) <= 120) {
-          this.damageVanguard(t, (boss.def.meleeDmg || 42) * 1.1);
+          this.damageVanguard(t, (boss.def.meleeDmg || 42) * 1.1 * bAtk);
         }
       }
     } else if (skill === 'tiger_leopard_rush') {
       audio.playNamedSfx?.('cavalry_charge', 0.8);
       this.vfx.spawnShockwave(boss.x, boss.y, 145, '#60a5fa', 0.5, 7, false);
-      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '虎豹突擊！', '#bae6fd', '#1e3a8a', 25, 1.15);
+      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '虎豹突擊！', '#bae6fd', '#1e3a8a', 29, 1.15);
       for (let k = 0; k < 2; k++) {
-        this.spawnEnemy('iron_cavalry', boss.pathIdx, Math.max(1, this.waveIndex * 0.12 + 0.9), 1.08, boss.x + (k ? -18 : 18), boss.y + (k ? 10 : -10), boss.seg);
+        this.spawnEnemy('iron_cavalry', boss.pathIdx, Math.max(1, this.waveIndex * 0.12 + 0.9), 1.08, boss.x + (k ? -18 : 18), boss.y + (k ? 10 : -10), boss.seg, bAtk);
       }
       boss.hasteTimer = 5.0;
     } else if (skill === 'iron_chain_formation') {
       audio.playNamedSfx?.('naval_horn', 0.78);
       this.vfx.spawnRing(boss.x, boss.y, 220, '#93c5fd', 0.65, 6);
-      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '鐵索連陣！', '#dbeafe', '#1e3a8a', 25, 1.15);
+      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '鐵索連陣！', '#dbeafe', '#1e3a8a', 29, 1.15);
       for (const e of this.getEnemiesInRadius(boss.x, boss.y, 220)) {
         e.buffArmorTimer = 5.5;
       }
     } else if (skill === 'wei_emperor_decree') {
       this.vfx.spawnScreenFlash('#3b82f6', 0.16, 0.4);
-      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '魏武號令！', '#93c5fd', '#172554', 28, 1.25);
+      this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '魏武號令！', '#93c5fd', '#172554', 32, 1.25);
       for (const e of this.enemies) {
         if (!e.dead && !e.charmTimer) {
           e.shield = Math.max(e.shield || 0, Math.round(e.maxHp * 0.12));
@@ -2141,7 +2145,7 @@ export class GameEngine {
         tg.sealType = 'rock';
         tg.sealedTimer = 8.0;
         this.vfx.spawnRockDebris(tg.homeX, tg.homeY - 10, 12);
-        this.vfx.spawnCalligraphy(tg.homeX, tg.homeY - 58, '落石封陣！', '#e7e5e4', '#44403c', 22, 1.2);
+        this.vfx.spawnCalligraphy(tg.homeX, tg.homeY - 58, '落石封陣！', '#e7e5e4', '#44403c', 26, 1.2);
         this.hooks.onBossAlert?.({ title: `${boss.def.name} 巨石壓封了 ${tg.gen.name}！（點擊 2 次碎石）` });
       }
     } else if (skill === 'dark_seal_fog') {
@@ -2158,7 +2162,7 @@ export class GameEngine {
         tg.sealType = 'fog';
         tg.sealedTimer = 7.0;
         this.vfx.spawnRing(tg.homeX, tg.homeY, 85, '#7c3aed', 0.6, 6);
-        this.vfx.spawnCalligraphy(tg.homeX, tg.homeY - 58, '陰謀暗封！', '#ddd6fe', '#2e1065', 22, 1.2);
+        this.vfx.spawnCalligraphy(tg.homeX, tg.homeY - 58, '陰謀暗封！', '#ddd6fe', '#2e1065', 26, 1.2);
         this.hooks.onBossAlert?.({ title: `${boss.def.name} 迷霧封印了 ${tg.gen.name}！（點擊 3 次驅散）` });
       }
     }
@@ -2166,8 +2170,10 @@ export class GameEngine {
 
   damageVanguard(tower, rawDmg) {
     if (!tower || tower.respawnTimer > 0) return;
+    tower.lastHitTime = this.time;
     const st = this.getEffectiveStats(tower);
     let dmg = Math.max(4, Math.round(rawDmg * (1 - st.armor) * st.dmgTakenMult));
+    const totalHit = dmg;
     if (tower.shield > 0) {
       const ab = Math.min(tower.shield, dmg);
       tower.shield -= ab;
@@ -2175,6 +2181,11 @@ export class GameEngine {
     }
     tower.hp -= dmg;
     this.vfx.spawnParticles(tower.x, tower.y - 10, 4, '#fca5a5', { speed: 75, size: 3, life: 0.3 });
+
+    // Heavy single hit indicator on vanguard
+    if (totalHit >= tower.maxHp * 0.08) {
+      this.vfx.spawnText(tower.x, tower.y - 62, `-${totalHit}`, '#f87171', 19, 0.85);
+    }
 
     if (tower.hp <= 0) {
       tower.hp = 0;
@@ -2187,7 +2198,7 @@ export class GameEngine {
       tower.respawnTimer = tower.respawnTotal;
       tower.x = tower.homeX;
       tower.y = tower.homeY;
-      this.vfx.spawnCalligraphy(tower.homeX, tower.homeY - 40, '暫退重整', '#fca5a5', '#450a0a', 18, 0.95);
+      this.vfx.spawnCalligraphy(tower.homeX, tower.homeY - 40, '暫退重整', '#fca5a5', '#450a0a', 22, 1.0);
       this.vfx.spawnInkSplash(tower.x, tower.y, 1.0, 'rgba(127, 29, 29, 0.45)');
     }
   }
@@ -2233,7 +2244,7 @@ export class GameEngine {
           const q = this.spawnQueue[i];
           q.time -= dt;
           if (q.time <= 0) {
-            this.spawnEnemy(q.type, q.pathIdx, q.hpScale, q.spdScale);
+            this.spawnEnemy(q.type, q.pathIdx, q.hpScale, q.spdScale, null, null, 0, q.atkScale);
             this.spawnQueue.splice(i, 1);
           }
         }
@@ -2388,7 +2399,7 @@ export class GameEngine {
           e.facing = foe.x >= e.x ? 1 : -1;
           if (e.charmAtkCd <= 0) {
             e.charmAtkCd = 0.72;
-            const cDmg = Math.max(24, (e.def.meleeDmg || 22) * 1.45);
+            const cDmg = Math.max(24, (e.def.meleeDmg || 22) * 1.45 * (e.atkScale || 1));
             this.vfx.spawnSlash(e.x, e.y, Math.atan2(foe.y - e.y, foe.x - e.x), 30, '#f472b6', 6, 0.16);
             this.applyDamage(foe, cDmg, 'phys', { id: 'charm_ally' });
           }
@@ -2417,6 +2428,42 @@ export class GameEngine {
         continue;
       }
 
+      // Ranged enemy harassment (archer / shaman / yellow_priestess) while marching or stopped
+      if (e.def.id === 'archer' || e.def.id === 'shaman' || e.def.id === 'yellow_priestess') {
+        e.rangedCd = (e.rangedCd ?? 1.6) - dt;
+        if (e.rangedCd <= 0) {
+          let closestV = null;
+          let closestD = 180;
+          for (const t of this.towers) {
+            if (t.gen.role !== 'vanguard' || t.respawnTimer > 0 || t.sealedClicks > 0) continue;
+            const d = Math.hypot(t.x - e.x, t.y - e.y);
+            if (d <= closestD) {
+              closestD = d;
+              closestV = t;
+            }
+          }
+          if (closestV) {
+            e.rangedCd = 2.2;
+            const isArrow = e.def.id === 'archer';
+            this.projectiles.push({
+              isEnemy: true,
+              x: e.x,
+              y: e.y - 18,
+              tx: closestV.x,
+              ty: closestV.y - 16,
+              targetTower: closestV,
+              speed: isArrow ? 410 : 330,
+              dmg: 0.52 * (e.def.meleeDmg || 28) * (e.atkScale || 1),
+              color: isArrow ? '#fb7185' : '#c084fc',
+              style: isArrow ? 'enemy_arrow' : 'enemy_orb',
+              ang: Math.atan2(closestV.y - e.y, closestV.x - e.x),
+            });
+          } else {
+            e.rangedCd = 0.25;
+          }
+        }
+      }
+
       // Blocked enemies fight their blocker instead of marching
       if (e.blockedBy) continue;
 
@@ -2430,7 +2477,7 @@ export class GameEngine {
         if (e.def.leak > 0) {
           this.lives = Math.max(0, this.lives - e.def.leak);
           this.vfx.addShake(8);
-          this.vfx.spawnText(e.x, e.y - 26, `-${e.def.leak} 城防`, '#fca5a5', 18, 1.0);
+          this.vfx.spawnText(e.x, e.y - 26, `-${e.def.leak} 城防`, '#fca5a5', 21, 1.0);
           audio.playLeak();
         }
         this.enemies.splice(i, 1);
@@ -2563,7 +2610,7 @@ export class GameEngine {
         e.meleeCd = (e.meleeCd || 0.3) - dt;
         if (e.meleeCd <= 0) {
           e.meleeCd = 1 / (e.def.meleeRate || 1.0);
-          const dmg = e.def.meleeDmg || 18;
+          const dmg = (e.def.meleeDmg || 18) * (e.atkScale || 1);
           this.vfx.spawnParticles((e.x + b.x) / 2, (e.y + b.y) / 2 - 8, 5, '#fef08a', { speed: 105, size: 2.8, life: 0.25 });
           audio.playBlockClash?.();
           if (b.gen) {
@@ -2613,13 +2660,19 @@ export class GameEngine {
             t.maxHp = st.maxHp;
             t.hp = st.maxHp;
             t.shield = 0;
+            t.lastHitTime = -10;
             t.x = t.rallyX;
             t.y = t.rallyY;
-            this.vfx.spawnShockwave(t.x, t.y, 70, FACTIONS[t.gen.faction].light, 0.45, 5, false);
-            this.vfx.spawnCalligraphy(t.x, t.y - 42, '重返戰線！', '#fef08a', '#1c1917', 18, 0.85);
+            this.vfx.spawnShockwave(t.x, t.y, 78, FACTIONS[t.gen.faction].light, 0.45, 5, false);
+            this.vfx.spawnCalligraphy(t.x, t.y - 48, '重返戰線！', '#fef08a', '#1c1917', 22, 0.9);
             audio.playBuild();
           }
           continue;
+        }
+
+        // Out-of-combat regen strictly after 3.0s since last hit AND not blocking
+        if (t.blocking.length === 0 && (this.time - (t.lastHitTime ?? -10)) >= 3.0 && t.hp < t.maxHp) {
+          t.hp = Math.min(t.maxHp, t.hp + t.maxHp * 0.035 * dt);
         }
 
         if (t.stunTimer > 0) {
@@ -2809,6 +2862,35 @@ export class GameEngine {
   updateProjectiles(dt) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
+      if (p.isEnemy) {
+        const tgt = p.targetTower;
+        if (!tgt || tgt.respawnTimer > 0 || !this.towers.includes(tgt)) {
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+        const tx = tgt.x;
+        const ty = tgt.y - 16;
+        p.tx = tx;
+        p.ty = ty;
+        const dx = tx - p.x;
+        const dy = ty - p.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= p.speed * dt + 10) {
+          this.damageVanguard(tgt, p.dmg);
+          const impactColor = p.style === 'enemy_orb' ? '#c084fc' : '#fb7185';
+          this.vfx.spawnParticles(tx, ty, 6, impactColor, { speed: 95, size: 3.4, life: 0.34 });
+          if (p.style === 'enemy_orb') {
+            this.vfx.spawnRing(tx, ty, 20, '#9333ea', 0.24, 3);
+          }
+          this.projectiles.splice(i, 1);
+        } else {
+          p.x += (dx / dist) * p.speed * dt;
+          p.y += (dy / dist) * p.speed * dt;
+          p.ang = Math.atan2(dy, dx);
+        }
+        continue;
+      }
+
       const tx = p.target && !p.target.dead ? p.target.x : p.tx;
       const ty = p.target && !p.target.dead ? p.target.y : p.ty;
       p.tx = tx;
@@ -2834,11 +2916,12 @@ export class GameEngine {
     }
   }
 
-  spawnEnemy(typeId, pathIdx, hpScale = 1, spdScale = 1, customX = null, customY = null, customSeg = 0) {
+  spawnEnemy(typeId, pathIdx, hpScale = 1, spdScale = 1, customX = null, customY = null, customSeg = 0, atkScale = null) {
     const def = ENEMIES[typeId] || ENEMIES.infantry;
     const path = this.map.paths[pathIdx] || this.map.paths[0];
     const start = path[0];
     const maxHp = Math.round(def.hp * hpScale);
+    const resolvedAtkScale = atkScale ?? Math.max(1, Math.pow(hpScale, 0.8));
     const laneOffset = def.boss || def.scale >= 1.25 ? (Math.random() - 0.5) * 12 : (Math.random() - 0.5) * 34;
 
     this.enemies.push({
@@ -2854,6 +2937,7 @@ export class GameEngine {
       maxHp,
       shield: 0,
       baseSpeed: def.speed * spdScale,
+      atkScale: resolvedAtkScale,
       facing: 1,
       hitFlash: 0,
       slowAmt: 0,
@@ -3009,10 +3093,13 @@ export class GameEngine {
       ctx.arc(bx, by, br, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.font = '700 12px "Noto Serif TC", sans-serif';
+      ctx.font = '700 15px "Noto Serif TC", sans-serif';
       ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+      ctx.lineWidth = 3.5;
+      ctx.strokeText('當陽橋隘・阻擋+2', bx, by - br + 20);
       ctx.fillStyle = '#fef08a';
-      ctx.fillText('當陽橋隘・阻擋+2', bx, by - br + 16);
+      ctx.fillText('當陽橋隘・阻擋+2', bx, by - br + 20);
       ctx.restore();
     } else if (gid === 'iron_chains_wind' && Array.isArray(this.map.chainNodes) && this.map.chainNodes.length >= 2) {
       const hot = this.gimmickState.windActive;
@@ -3063,11 +3150,14 @@ export class GameEngine {
         const ly = Math.sin(ang) * (ar * 0.65);
         ctx.fillStyle = i < lit ? '#fef08a' : 'rgba(71, 85, 105, 0.6)';
         ctx.beginPath();
-        ctx.arc(lx, ly, i < lit ? 6 : 4, 0, Math.PI * 2);
+        ctx.arc(lx, ly, i < lit ? 7 : 5, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.font = '700 12px "Noto Serif TC", sans-serif';
+      ctx.font = '700 15px "Noto Serif TC", sans-serif';
       ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+      ctx.lineWidth = 3.5;
+      ctx.strokeText(`七星燈 ${Math.floor(pct * 100)}%`, 0, 5);
       ctx.fillStyle = '#fef3c7';
       ctx.fillText(`七星燈 ${Math.floor(pct * 100)}%`, 0, 5);
       ctx.restore();
@@ -3082,13 +3172,13 @@ export class GameEngine {
       if (!start || !next) continue;
       const sx = start[0] * BASE_W;
       const sy = start[1] * BASE_H;
-      const pulse = 0.65 + Math.sin(this.time * 4) * 0.25;
+      const pulse = 0.68 + Math.sin(this.time * 4) * 0.25;
       ctx.globalAlpha = pulse;
       ctx.fillStyle = '#dc2626';
       ctx.strokeStyle = '#fef3c7';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.arc(sx, sy, 12, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 16, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
@@ -3098,9 +3188,9 @@ export class GameEngine {
       ctx.rotate(ang);
       ctx.fillStyle = '#fef3c7';
       ctx.beginPath();
-      ctx.moveTo(5, 0);
-      ctx.lineTo(-4, -4);
-      ctx.lineTo(-4, 4);
+      ctx.moveTo(7, 0);
+      ctx.lineTo(-5, -5.5);
+      ctx.lineTo(-5, 5.5);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
@@ -3113,29 +3203,33 @@ export class GameEngine {
     const seen = new Set();
     for (const path of this.map.paths) {
       const start = path[0];
-      const fx = clamp(start[0] * BASE_W, 44, BASE_W - 44);
-      const fy = clamp(start[1] * BASE_H, 52, BASE_H - 44);
+      const fx = clamp(start[0] * BASE_W, 48, BASE_W - 48);
+      const fy = clamp(start[1] * BASE_H, 58, BASE_H - 48);
       const key = `${Math.round(fx / 40)}_${Math.round(fy / 40)}`;
       if (seen.has(key)) continue;
       seen.add(key);
 
       const pulse = 1 + Math.sin(this.time * 6) * 0.08;
       ctx.save();
-      ctx.translate(fx, fy - 26);
+      ctx.translate(fx, fy - 32);
       ctx.scale(pulse, pulse);
       ctx.fillStyle = this.waitingForFirstWave ? '#dc2626' : '#d97706';
       ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
-      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.arc(0, 0, 29, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.font = '700 12px "Noto Serif TC", sans-serif';
+      ctx.font = '700 16px "Noto Serif TC", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+      ctx.lineWidth = 3;
+      const label = this.waitingForFirstWave ? '開戰' : '迎戰';
+      ctx.strokeText(label, 0, 1);
       ctx.fillStyle = '#fffbeb';
-      ctx.fillText(this.waitingForFirstWave ? '開戰' : '迎戰', 0, 1);
+      ctx.fillText(label, 0, 1);
       ctx.restore();
     }
   }
@@ -3228,59 +3322,62 @@ export class GameEngine {
             ? 'rgba(120, 53, 15, 0.45)'
             : 'rgba(28, 25, 23, 0.42)';
       ctx.strokeStyle = isSel || isHover ? '#fde047' : isWall ? '#fbbf24' : `rgba(245, 222, 179, ${pulse})`;
-      ctx.lineWidth = isSel || isHover ? 3 : 2;
+      ctx.lineWidth = isSel || isHover ? 3.5 : 2.6;
       ctx.beginPath();
-      ctx.ellipse(0, 4, 28, 17, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 4, 38, 23, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       // "+" seal icon
       ctx.strokeStyle = isSel || isHover ? '#fef08a' : '#fef3c7';
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 3.6;
       ctx.beginPath();
-      ctx.moveTo(-7, 4);
-      ctx.lineTo(7, 4);
-      ctx.moveTo(0, -3);
-      ctx.lineTo(0, 11);
+      ctx.moveTo(-10, 4);
+      ctx.lineTo(10, 4);
+      ctx.moveTo(0, -6);
+      ctx.lineTo(0, 14);
       ctx.stroke();
 
       if (isWall) {
-        ctx.font = '700 10px "Noto Serif TC", sans-serif';
+        ctx.font = '700 15px "Noto Serif TC", sans-serif';
         ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.lineWidth = 3.5;
+        ctx.strokeText('高台', 0, -24);
         ctx.fillStyle = '#fde047';
-        ctx.fillText('高台', 0, -16);
+        ctx.fillText('高台', 0, -24);
       }
       ctx.restore();
     }
   }
 
   drawGranary(ctx, gr) {
-    const bob = Math.sin(this.time * 2.2 + gr.bobSeed) * 1.4;
+    const bob = Math.sin(this.time * 2.2 + gr.bobSeed) * 1.6;
     ctx.save();
     ctx.translate(gr.x, gr.y + bob);
 
     // Base pad
     ctx.fillStyle = 'rgba(180, 83, 9, 0.35)';
     ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.ellipse(0, 6, 30, 17, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 8, 39, 22, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     // Barn body
     ctx.fillStyle = '#92400e';
     ctx.strokeStyle = '#451a03';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-18, -18, 36, 22);
-    ctx.strokeRect(-18, -18, 36, 22);
+    ctx.lineWidth = 2.6;
+    ctx.fillRect(-24, -24, 48, 29);
+    ctx.strokeRect(-24, -24, 48, 29);
 
     // Roof
     ctx.fillStyle = gr.level === 3 ? '#f59e0b' : gr.level === 2 ? '#b45309' : '#78350f';
     ctx.beginPath();
-    ctx.moveTo(-25, -16);
-    ctx.lineTo(0, -34);
-    ctx.lineTo(25, -16);
+    ctx.moveTo(-33, -21);
+    ctx.lineTo(0, -44);
+    ctx.lineTo(33, -21);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -3288,24 +3385,24 @@ export class GameEngine {
     // Grain bags
     ctx.fillStyle = '#fde047';
     ctx.beginPath();
-    ctx.arc(-8, 1, 5.5, 0, Math.PI * 2);
-    ctx.arc(4, 2, 5.5, 0, Math.PI * 2);
-    ctx.arc(-2, -4, 5, 0, Math.PI * 2);
+    ctx.arc(-10, 2, 7.2, 0, Math.PI * 2);
+    ctx.arc(5, 3, 7.2, 0, Math.PI * 2);
+    ctx.arc(-2.5, -5, 6.5, 0, Math.PI * 2);
     ctx.fill();
 
     // Income label
-    ctx.font = '700 11px "Noto Serif TC", sans-serif';
+    ctx.font = '700 15px "Noto Serif TC", sans-serif';
     ctx.textAlign = 'center';
-    ctx.strokeStyle = 'rgba(0,0,0,0.88)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.lineWidth = 3.5;
     const inc = Math.round((GRANARY_INCOME[gr.level] || 55) * (1 + (this.decreeMod.granaryMult || 0)));
-    ctx.strokeText(`屯田+${inc}`, 0, 26);
+    ctx.strokeText(`屯田+${inc}`, 0, 35);
     ctx.fillStyle = '#fef08a';
-    ctx.fillText(`屯田+${inc}`, 0, 26);
+    ctx.fillText(`屯田+${inc}`, 0, 35);
 
-    ctx.strokeText('★'.repeat(gr.level), 0, -38);
+    ctx.strokeText('★'.repeat(gr.level), 0, -50);
     ctx.fillStyle = '#fde047';
-    ctx.fillText('★'.repeat(gr.level), 0, -38);
+    ctx.fillText('★'.repeat(gr.level), 0, -50);
     ctx.restore();
   }
 
@@ -3315,50 +3412,56 @@ export class GameEngine {
     if (s.unitType === 'wooden_ox') {
       ctx.fillStyle = '#b45309';
       ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.ellipse(0, -6, 15, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, -8, 20, 14, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#fef08a';
-      ctx.font = '700 10px sans-serif';
+      ctx.font = '700 14px "Noto Serif TC", sans-serif';
       ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+      ctx.lineWidth = 3;
+      ctx.strokeText('木牛', 0, -3);
+      ctx.fillStyle = '#fef08a';
       ctx.fillText('木牛', 0, -3);
     } else if (s.unitType === 'trapped_camp') {
       ctx.fillStyle = '#b91c1c';
       ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(0, -10, 14, 0, Math.PI * 2);
+      ctx.arc(0, -13, 18, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#fffbeb';
-      ctx.font = '700 10px serif';
+      ctx.font = '700 14px "Noto Serif TC", serif';
       ctx.textAlign = 'center';
-      ctx.fillText('陷陣', 0, -6);
+      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+      ctx.lineWidth = 3;
+      ctx.strokeText('陷陣', 0, -8);
+      ctx.fillStyle = '#fffbeb';
+      ctx.fillText('陷陣', 0, -8);
       if (s.shield > 0) {
         ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(0, -10, 19, 0, Math.PI * 2);
+        ctx.arc(0, -13, 25, 0, Math.PI * 2);
         ctx.stroke();
       }
     } else if (s.unitType === 'boulder') {
       ctx.rotate(s.rot);
       ctx.fillStyle = '#57534e';
       ctx.strokeStyle = '#d6d3d1';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.arc(0, -8, 15, 0, Math.PI * 2);
+      ctx.arc(0, -10, 20, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     } else {
       ctx.globalAlpha = 0.78;
       ctx.fillStyle = '#7e22ce';
       ctx.strokeStyle = '#e9d5ff';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.arc(0, -12, 13, 0, Math.PI * 2);
+      ctx.arc(0, -16, 17, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
@@ -3374,12 +3477,12 @@ export class GameEngine {
 
     // Pedestal always rendered at home slot
     ctx.save();
-    ctx.translate(t.homeX, t.homeY + 8);
+    ctx.translate(t.homeX, t.homeY + 10);
     ctx.fillStyle = ready ? 'rgba(250, 204, 21, 0.34)' : f.bg;
     ctx.strokeStyle = ready ? '#fde047' : stats.loneWolfActive ? '#c084fc' : f.ring;
-    ctx.lineWidth = ready ? 3.5 : 2.5;
+    ctx.lineWidth = ready ? 4 : 3;
     ctx.beginPath();
-    ctx.ellipse(0, 0, 30 + (ready ? Math.sin(this.time * 9) * 3 : 0), 18, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, 40 + (ready ? Math.sin(this.time * 9) * 4 : 0), 23, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -3387,19 +3490,22 @@ export class GameEngine {
     if (respawning) {
       const pct = 1 - t.respawnTimer / Math.max(1, t.respawnTotal);
       ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 5;
+      ctx.lineWidth = 6;
       ctx.beginPath();
-      ctx.arc(0, -10, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+      ctx.arc(0, -13, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
       ctx.stroke();
-      ctx.font = '700 12px sans-serif';
+      ctx.font = '700 16px sans-serif';
       ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+      ctx.lineWidth = 3.5;
+      ctx.strokeText(`${Math.ceil(t.respawnTimer)}s`, 0, -8);
       ctx.fillStyle = '#fef08a';
-      ctx.fillText(`${Math.ceil(t.respawnTimer)}s`, 0, -6);
+      ctx.fillText(`${Math.ceil(t.respawnTimer)}s`, 0, -8);
     }
     ctx.restore();
 
-    const bob = Math.sin(this.time * 2.8 + t.bobSeed) * 2.2;
-    const lunge = Math.sin(t.anim * Math.PI) * 14;
+    const bob = Math.sin(this.time * 2.8 + t.bobSeed) * 2.6;
+    const lunge = Math.sin(t.anim * Math.PI) * 16;
     const drawX = (respawning ? t.homeX : t.x) + t.animDirX * lunge;
     const drawY = (respawning ? t.homeY : t.y) + t.animDirY * (lunge * 0.45) + bob;
     const scaleX = 1 + Math.sin(t.anim * Math.PI) * 0.12;
@@ -3409,20 +3515,20 @@ export class GameEngine {
     // Vanguard live HP ring / shield bubble
     if (isVanguard && !respawning && t.shield > 0) {
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.arc(drawX, drawY - 18, 36, 0, Math.PI * 2);
+      ctx.arc(drawX, drawY - 24, 47, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     const img = this.getImage(t.gen.img);
-    const sz = 78 + (t.level - 1) * 8;
+    const sz = 102 + (t.level - 1) * 10;
     ctx.save();
-    ctx.translate(drawX, drawY + 12);
+    ctx.translate(drawX, drawY + 14);
     if (respawning) ctx.globalAlpha = 0.35;
     if (ready && !respawning) {
       ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 16;
+      ctx.shadowBlur = 18;
     }
     ctx.scale(t.facing * scaleX, scaleY);
     if (img && img.complete && img.naturalWidth > 0) {
@@ -3430,55 +3536,55 @@ export class GameEngine {
     } else {
       ctx.fillStyle = f.color;
       ctx.beginPath();
-      ctx.arc(0, -28, 22, 0, Math.PI * 2);
+      ctx.arc(0, -36, 29, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
     // Vanguard HP bar above sprite
     if (isVanguard && !respawning) {
-      const hbw = 46;
-      const hbh = 5;
+      const hbw = 64;
+      const hbh = 8;
       const hbx = drawX - hbw / 2;
-      const hby = drawY - sz * 0.86;
-      ctx.fillStyle = 'rgba(0,0,0,0.75)';
-      ctx.fillRect(hbx - 1, hby - 1, hbw + 2, hbh + 2);
+      const hby = drawY - sz * 0.84;
+      ctx.fillStyle = 'rgba(0,0,0,0.8)';
+      ctx.fillRect(hbx - 1.5, hby - 1.5, hbw + 3, hbh + 3);
       const hpPct = clamp(t.hp / Math.max(1, t.maxHp), 0, 1);
       ctx.fillStyle = hpPct > 0.5 ? '#22c55e' : hpPct > 0.25 ? '#f59e0b' : '#ef4444';
       ctx.fillRect(hbx, hby, hbw * hpPct, hbh);
       if (t.shield > 0) {
         ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(hbx, hby - 3, hbw * clamp(t.shield / Math.max(1, t.maxHp), 0, 1), 2.5);
+        ctx.fillRect(hbx, hby - 4.5, hbw * clamp(t.shield / Math.max(1, t.maxHp), 0, 1), 3.5);
       }
     }
 
     // Level stars & branch badge
     const starText = '★'.repeat(t.level) + (t.branchId ? t.branchId : '');
-    ctx.font = '700 12px "Microsoft JhengHei", sans-serif';
+    ctx.font = '700 15px "Microsoft JhengHei", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = t.branchId ? '#fef08a' : '#fde047';
-    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-    ctx.lineWidth = 3;
-    ctx.strokeText(starText, t.homeX, t.homeY + 22);
-    ctx.fillText(starText, t.homeX, t.homeY + 22);
+    ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+    ctx.lineWidth = 3.5;
+    ctx.strokeText(starText, t.homeX, t.homeY + 28);
+    ctx.fillText(starText, t.homeX, t.homeY + 28);
 
     // Rage bar
-    const bw = 46;
-    const bh = 5;
+    const bw = 64;
+    const bh = 8;
     const bx = t.homeX - bw / 2;
-    const by = t.homeY + 26;
-    ctx.fillStyle = 'rgba(15, 12, 10, 0.78)';
-    ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+    const by = t.homeY + 33;
+    ctx.fillStyle = 'rgba(15, 12, 10, 0.82)';
+    ctx.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
     const pct = Math.min(1, t.rage / t.gen.maxRage);
     ctx.fillStyle = ready ? '#facc15' : f.light;
     ctx.fillRect(bx, by, bw * pct, bh);
 
     if (ready && !respawning && t.sealedClicks <= 0) {
-      ctx.font = '700 11px "Noto Serif TC", sans-serif';
+      ctx.font = '700 16px "Noto Serif TC", sans-serif';
       ctx.fillStyle = '#fef08a';
-      ctx.strokeStyle = 'rgba(120, 20, 10, 0.9)';
-      ctx.lineWidth = 3;
-      const py = drawY - sz * 0.88 - Math.abs(Math.sin(this.time * 6)) * 5 - (isVanguard ? 8 : 0);
+      ctx.strokeStyle = 'rgba(120, 20, 10, 0.92)';
+      ctx.lineWidth = 3.8;
+      const py = drawY - sz * 0.86 - Math.abs(Math.sin(this.time * 6)) * 6 - (isVanguard ? 12 : 2);
       ctx.strokeText('無雙', drawX, py);
       ctx.fillText('無雙', drawX, py);
     }
@@ -3486,60 +3592,64 @@ export class GameEngine {
     // Boss Seal overlay (rock / dark fog)
     if (t.sealedClicks > 0) {
       ctx.save();
-      ctx.translate(t.homeX, t.homeY - 12);
+      ctx.translate(t.homeX, t.homeY - 14);
       if (t.sealType === 'rock') {
-        ctx.fillStyle = 'rgba(87, 83, 78, 0.88)';
+        ctx.fillStyle = 'rgba(87, 83, 78, 0.9)';
         ctx.strokeStyle = '#d6d3d1';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(-30, 18);
-        ctx.lineTo(-24, -18);
-        ctx.lineTo(0, -32);
-        ctx.lineTo(28, -14);
-        ctx.lineTo(30, 18);
+        ctx.moveTo(-39, 23);
+        ctx.lineTo(-31, -23);
+        ctx.lineTo(0, -42);
+        ctx.lineTo(36, -18);
+        ctx.lineTo(39, 23);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
       } else {
-        ctx.fillStyle = 'rgba(46, 16, 101, 0.82)';
+        ctx.fillStyle = 'rgba(46, 16, 101, 0.84)';
         ctx.strokeStyle = '#a78bfa';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(0, -4, 34, 0, Math.PI * 2);
+        ctx.arc(0, -5, 44, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
-      ctx.font = '700 12px "Noto Serif TC", sans-serif';
+      ctx.font = '700 17px "Noto Serif TC", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fef08a';
       ctx.strokeStyle = '#000000';
-      ctx.lineWidth = 3;
-      ctx.strokeText(`點擊解封 ×${t.sealedClicks}`, 0, -40);
-      ctx.fillText(`點擊解封 ×${t.sealedClicks}`, 0, -40);
+      ctx.lineWidth = 4;
+      ctx.strokeText(`點擊解封 ×${t.sealedClicks}`, 0, -52);
+      ctx.fillText(`點擊解封 ×${t.sealedClicks}`, 0, -52);
       ctx.restore();
     }
 
     // Bridge buff badge
     if (stats.onBridge && !respawning) {
-      ctx.font = '700 10px sans-serif';
+      ctx.font = '700 14px "Noto Serif TC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+      ctx.lineWidth = 3.5;
+      ctx.strokeText('橋隘', drawX, drawY + 26);
       ctx.fillStyle = '#fde047';
-      ctx.fillText('橋隘', drawX, drawY + 22);
+      ctx.fillText('橋隘', drawX, drawY + 26);
     }
     ctx.restore();
   }
 
   drawEnemy(ctx, e) {
     const def = e.def;
-    const bob = e.freezeTimer > 0 ? 0 : Math.abs(Math.sin(this.time * (def.isCav ? 11 : 7) + e.bobSeed)) * 3.5;
-    const sz = 54 * (def.scale || 1);
+    const bob = e.freezeTimer > 0 ? 0 : Math.abs(Math.sin(this.time * (def.isCav ? 11 : 7) + e.bobSeed)) * 4;
+    const sz = 70 * (def.scale || 1);
 
     ctx.save();
     if (def.boss) {
       ctx.save();
-      ctx.translate(e.x, e.y + 4);
+      ctx.translate(e.x, e.y + 5);
       ctx.fillStyle = 'rgba(220, 38, 38, 0.28)';
       ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.ellipse(0, 0, sz * 0.45, sz * 0.22, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -3547,9 +3657,9 @@ export class GameEngine {
       ctx.restore();
     } else if (def.elite) {
       ctx.save();
-      ctx.translate(e.x, e.y + 4);
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.7)';
-      ctx.lineWidth = 2;
+      ctx.translate(e.x, e.y + 5);
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.ellipse(0, 0, sz * 0.36, sz * 0.16, 0, 0, Math.PI * 2);
       ctx.stroke();
@@ -3560,7 +3670,7 @@ export class GameEngine {
     if (e.shield > 0) {
       ctx.save();
       ctx.strokeStyle = 'rgba(147, 197, 253, 0.85)';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.arc(e.x, e.y - sz * 0.38, sz * 0.5, 0, Math.PI * 2);
       ctx.stroke();
@@ -3568,14 +3678,14 @@ export class GameEngine {
     }
 
     // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
     ctx.beginPath();
-    ctx.ellipse(e.x, e.y + 5, sz * 0.28, sz * 0.11, 0, 0, Math.PI * 2);
+    ctx.ellipse(e.x, e.y + 6, sz * 0.28, sz * 0.11, 0, 0, Math.PI * 2);
     ctx.fill();
 
     const img = this.getImage(def.img);
     ctx.save();
-    ctx.translate(e.x, e.y + 6 - bob);
+    ctx.translate(e.x, e.y + 7 - bob);
     ctx.scale(e.facing === 1 ? -1 : 1, 1);
     if (e.hitFlash > 0) ctx.filter = 'brightness(1.7)';
     else if (e.charmTimer > 0) ctx.filter = 'hue-rotate(285deg) saturate(1.4)';
@@ -3586,7 +3696,7 @@ export class GameEngine {
     } else {
       ctx.fillStyle = def.boss ? '#b91c1c' : '#78716c';
       ctx.beginPath();
-      ctx.arc(0, -18, 16, 0, Math.PI * 2);
+      ctx.arc(0, -24, 21, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -3601,35 +3711,40 @@ export class GameEngine {
     if (e.armorShred > 0.05) badges.push('破');
 
     // HP bar
-    const bw = def.boss ? 76 : 38;
-    const bh = def.boss ? 7 : 4.5;
+    const bw = def.boss ? 110 : 52;
+    const bh = def.boss ? 10 : 7;
     const bx = e.x - bw / 2;
-    const by = e.y - sz * 0.9;
-    ctx.fillStyle = 'rgba(0,0,0,0.75)';
-    ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+    const by = e.y - sz * 0.88;
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
     const pct = Math.max(0, e.hp / e.maxHp);
     ctx.fillStyle = e.charmTimer > 0 ? '#f472b6' : def.bonus ? '#facc15' : def.boss ? '#ef4444' : pct > 0.5 ? '#22c55e' : pct > 0.25 ? '#f59e0b' : '#ef4444';
     ctx.fillRect(bx, by, bw * pct, bh);
     if (e.shield > 0) {
       ctx.fillStyle = '#60a5fa';
-      ctx.fillRect(bx, by - 3, bw * clamp(e.shield / e.maxHp, 0, 1), 2.5);
+      ctx.fillRect(bx, by - 4.5, bw * clamp(e.shield / e.maxHp, 0, 1), 3.5);
     }
 
     if (badges.length > 0) {
-      ctx.font = '700 10px sans-serif';
+      ctx.font = '700 15px sans-serif';
       ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
+      ctx.lineWidth = 3;
+      const badgeStr = badges.join('');
+      const badgeY = by - (def.boss ? 24 : 6);
+      ctx.strokeText(badgeStr, e.x, badgeY);
       ctx.fillStyle = '#fef08a';
-      ctx.fillText(badges.join(''), e.x, by - (def.boss ? 17 : 4));
+      ctx.fillText(badgeStr, e.x, badgeY);
     }
 
     if (def.boss) {
-      ctx.font = '700 12px "Noto Serif TC", sans-serif';
+      ctx.font = '700 16px "Noto Serif TC", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fecaca';
-      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-      ctx.lineWidth = 3;
-      ctx.strokeText(def.name, e.x, by - 5);
-      ctx.fillText(def.name, e.x, by - 5);
+      ctx.strokeStyle = 'rgba(0,0,0,0.92)';
+      ctx.lineWidth = 3.8;
+      ctx.strokeText(def.name, e.x, by - 7);
+      ctx.fillText(def.name, e.x, by - 7);
     }
     ctx.restore();
   }
@@ -3639,34 +3754,70 @@ export class GameEngine {
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(p.ang);
-      if (p.style?.startsWith('arrow')) {
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 3;
+      if (p.style === 'enemy_arrow') {
+        ctx.shadowColor = '#e11d48';
+        ctx.shadowBlur = 10;
+        ctx.strokeStyle = '#4c0519';
+        ctx.lineWidth = 5.5;
         ctx.beginPath();
-        ctx.moveTo(-14, 0);
-        ctx.lineTo(10, 0);
+        ctx.moveTo(-18, 0);
+        ctx.lineTo(12, 0);
+        ctx.stroke();
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(-16, 0);
+        ctx.lineTo(12, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#ffe4e6';
+        ctx.beginPath();
+        ctx.moveTo(16, 0);
+        ctx.lineTo(6, -5);
+        ctx.lineTo(6, 5);
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.style === 'enemy_orb') {
+        ctx.shadowColor = '#a855f7';
+        ctx.shadowBlur = 14;
+        ctx.fillStyle = 'rgba(88, 28, 135, 0.9)';
+        ctx.strokeStyle = '#d8b4fe';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f5d0fe';
+        ctx.beginPath();
+        ctx.arc(2, 0, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.style?.startsWith('arrow')) {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-16, 0);
+        ctx.lineTo(12, 0);
         ctx.stroke();
         ctx.fillStyle = '#fffbeb';
         ctx.beginPath();
-        ctx.moveTo(13, 0);
-        ctx.lineTo(6, -3.5);
-        ctx.lineTo(6, 3.5);
+        ctx.moveTo(15, 0);
+        ctx.lineTo(7, -4);
+        ctx.lineTo(7, 4);
         ctx.closePath();
         ctx.fill();
       } else if (p.style === 'cannon') {
         ctx.fillStyle = '#1c1917';
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.arc(0, 0, 7, 0, Math.PI * 2);
+        ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       } else {
         ctx.fillStyle = p.color;
         ctx.shadowColor = p.color;
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = 11;
         ctx.beginPath();
-        ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+        ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
@@ -3686,11 +3837,11 @@ export class GameEngine {
     for (const s of this.map?.slots || []) {
       const sx = s.x * BASE_W;
       const sy = s.y * BASE_H;
-      if (Math.hypot(x - sx, y - sy) <= 36) return s;
+      if (Math.hypot(x - sx, y - sy) <= 46) return s;
     }
     // Also allow clicking live vanguard body on road!
     for (const t of this.towers) {
-      if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(x - t.x, y - t.y) <= 34) {
+      if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(x - t.x, y - t.y) <= 44) {
         return this.map?.slots.find((s) => s.id === t.slotId) || null;
       }
     }
@@ -3701,9 +3852,9 @@ export class GameEngine {
     if (!this.canCallEarlyWave()) return false;
     for (const path of this.map?.paths || []) {
       const start = path[0];
-      const fx = clamp(start[0] * BASE_W, 44, BASE_W - 44);
-      const fy = clamp(start[1] * BASE_H, 52, BASE_H - 44) - 26;
-      if (Math.hypot(x - fx, y - fy) <= 34) return true;
+      const fx = clamp(start[0] * BASE_W, 48, BASE_W - 48);
+      const fy = clamp(start[1] * BASE_H, 58, BASE_H - 48) - 32;
+      if (Math.hypot(x - fx, y - fy) <= 44) return true;
     }
     return false;
   }

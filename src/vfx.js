@@ -217,12 +217,12 @@ export class VfxSystem {
     this.zones.push({ type, x, y, radius, life: duration, maxLife: duration, color, dps, slow, tick: 0 });
   }
 
-  spawnText(x, y, text, color = '#fffbeb', size = 15, life = 0.72) {
+  spawnText(x, y, text, color = '#fffbeb', size = 19, life = 0.78) {
     if (this.texts.length > 90) this.texts.shift();
     this.texts.push({
       x: x + (Math.random() - 0.5) * 18,
       y,
-      vy: -44 - Math.random() * 18,
+      vy: -46 - Math.random() * 18,
       text,
       color,
       size,
@@ -232,7 +232,7 @@ export class VfxSystem {
   }
 
   // 書法大字爆發特效（暴擊！、斬殺！、破甲！、魅惑！、連攜！、解封！、東風起！、七星天雷！）
-  spawnCalligraphy(x, y, text, color = '#fef08a', stroke = '#7f1d1d', size = 28, life = 1.05) {
+  spawnCalligraphy(x, y, text, color = '#fef08a', stroke = '#7f1d1d', size = 32, life = 1.1) {
     if (this.calligraphies.length > 18) this.calligraphies.shift();
     this.calligraphies.push({
       x,

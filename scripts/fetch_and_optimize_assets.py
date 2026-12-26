@@ -86,6 +86,11 @@ AMB_BITRATE = "64k"
 SFX_DUR_SEC = 3.5
 SFX_BITRATE = "96k"
 
+GENERAL_SIZE = 560
+GENERAL_QUALITY = 88
+ENEMY_SIZE = 420
+ENEMY_QUALITY = 88
+
 ENEMY_ID_MAP = {
     "黃巾輕步兵": "infantry",
     "重甲盾兵": "shield",
@@ -105,6 +110,8 @@ ENEMY_ID_MAP = {
     "藤甲兵": "rattan_armor",
     "象兵": "elephant",
     "黃巾女巫祝": "yellow_priestess",
+    "騎赤兔馬呂布 BOSS": "boss_lu_bu_mounted",
+    "騎赤兔馬呂布_BOSS": "boss_lu_bu_mounted",
 }
 
 TITLE_ID_MAP = {
@@ -168,39 +175,38 @@ def trim_and_fit(im: Image.Image, max_size: int, bottom_align: bool = True) -> I
     return canvas
 
 
-def remove_white_bg_floodfill(im: Image.Image, threshold: int = 236, soft: int = 20) -> Image.Image:
-    """Edge-connected flood fill to remove pure white background cleanly while keeping interior whites."""
+def remove_white_bg_floodfill(im: Image.Image, threshold: int = 236, soft: int = 24, work_max: int = 840) -> Image.Image:
+    """Edge-connected flood fill + enclosed pure-white pocket cleanup with anti-aliased fringe softening."""
     im = im.convert("RGBA")
-    work_max = 640
     w, h = im.size
     if max(w, h) > work_max:
         scale = work_max / max(w, h)
-        im = im.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+        im = im.resize((int(round(w * scale)), int(round(h * scale))), Image.Resampling.LANCZOS)
     w, h = im.size
     px = im.load()
 
     def is_bg_like(r, g, b):
         return r >= threshold and g >= threshold and b >= threshold and (max(r, g, b) - min(r, g, b)) <= 24
 
+    def is_pure_white(r, g, b):
+        return r >= 242 and g >= 242 and b >= 242 and (max(r, g, b) - min(r, g, b)) <= 10
+
     visited = bytearray(w * h)
     q = deque()
 
+    # Pass 1: Seed edge-connected background from all 4 borders
     for x in range(w):
         for y in (0, h - 1):
             idx = y * w + x
-            if not visited[idx]:
-                r, g, b, _ = px[x, y]
-                if is_bg_like(r, g, b):
-                    visited[idx] = 1
-                    q.append((x, y))
+            if not visited[idx] and is_bg_like(*px[x, y][:3]):
+                visited[idx] = 1
+                q.append((x, y))
     for y in range(h):
         for x in (0, w - 1):
             idx = y * w + x
-            if not visited[idx]:
-                r, g, b, _ = px[x, y]
-                if is_bg_like(r, g, b):
-                    visited[idx] = 1
-                    q.append((x, y))
+            if not visited[idx] and is_bg_like(*px[x, y][:3]):
+                visited[idx] = 1
+                q.append((x, y))
 
     while q:
         cx, cy = q.popleft()
@@ -208,12 +214,61 @@ def remove_white_bg_floodfill(im: Image.Image, threshold: int = 236, soft: int =
         for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
             if 0 <= nx < w and 0 <= ny < h:
                 idx = ny * w + nx
-                if not visited[idx]:
-                    r, g, b, _ = px[nx, ny]
-                    if is_bg_like(r, g, b):
-                        visited[idx] = 1
-                        q.append((nx, ny))
+                if not visited[idx] and is_bg_like(*px[nx, ny][:3]):
+                    visited[idx] = 1
+                    q.append((nx, ny))
 
+    # Pass 2: Remove enclosed neutral pure-white paper pockets (plumes, reins, spokes, ropes, legs)
+    # Require neutral high luminance so warm eyes/teeth/ivory highlights stay intact.
+    pocket_seen = bytearray(visited)
+    expand_q = deque()
+    for y in range(h):
+        for x in range(w):
+            idx = y * w + x
+            if pocket_seen[idx] or not is_pure_white(*px[x, y][:3]):
+                continue
+            comp = []
+            cq = deque([(x, y)])
+            pocket_seen[idx] = 1
+            sum_r = sum_g = sum_b = 0
+            while cq:
+                cx, cy = cq.popleft()
+                r, g, b, _ = px[cx, cy]
+                comp.append((cx, cy))
+                sum_r += r
+                sum_g += g
+                sum_b += b
+                for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                    if 0 <= nx < w and 0 <= ny < h:
+                        ni = ny * w + nx
+                        if not pocket_seen[ni] and is_pure_white(*px[nx, ny][:3]):
+                            pocket_seen[ni] = 1
+                            cq.append((nx, ny))
+            n = len(comp)
+            if n >= 55:
+                mr, mg, mb = sum_r / n, sum_g / n, sum_b / n
+                # True paper background pockets are near-neutral pure white (spread <= 1.2, min >= 251.5);
+                # slightly warm teeth/sclera (e.g. ram soldiers, healer eye) fall below this bar.
+                if min(mr, mg, mb) >= 251.5 and (max(mr, mg, mb) - min(mr, mg, mb)) <= 1.2:
+                    for cx, cy in comp:
+                        px[cx, cy] = (0, 0, 0, 0)
+                        visited[cy * w + cx] = 1
+                        expand_q.append((cx, cy))
+
+    # Expand cleared pockets into adjacent near-white bg pixels so thin pocket edges are clean
+    while expand_q:
+        cx, cy = expand_q.popleft()
+        for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+            if 0 <= nx < w and 0 <= ny < h:
+                ni = ny * w + nx
+                if not visited[ni]:
+                    r, g, b, _ = px[nx, ny]
+                    if r >= 238 and g >= 238 and b >= 238 and (max(r, g, b) - min(r, g, b)) <= 18:
+                        px[nx, ny] = (0, 0, 0, 0)
+                        visited[ni] = 1
+                        expand_q.append((nx, ny))
+
+    # Pass 3: Soften 1px fringe bordering transparent background to eliminate white halos
     soft_px = []
     for y in range(h):
         for x in range(w):
@@ -225,7 +280,7 @@ def remove_white_bg_floodfill(im: Image.Image, threshold: int = 236, soft: int =
                 if 0 <= nx < w and 0 <= ny < h and px[nx, ny][3] == 0:
                     adj_trans = True
                     break
-            if adj_trans and r >= (threshold - soft) and g >= (threshold - soft) and b >= (threshold - soft):
+            if adj_trans and r >= (threshold - soft) and g >= (threshold - soft) and b >= (threshold - soft) and (max(r, g, b) - min(r, g, b)) <= 24:
                 lum = (r + g + b) / 3.0
                 na = 0 if lum >= threshold else int(max(0, min(255, (threshold - lum) / soft * 255)))
                 soft_px.append((x, y, r, g, b, na))
@@ -425,58 +480,73 @@ def main():
     import sys
 
     force_audio = "--force-audio" in sys.argv
+    force_portraits = "--force-portraits" in sys.argv
     for d in (OUT_GENERALS, OUT_ENEMIES, OUT_TITLES, OUT_MAPS, OUT_AUDIO, RAW_DIR, RAW_AUDIO_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1. Generals (48 RGBA PNGs -> 320x320 WebP)
-    existing_gens = list(OUT_GENERALS.glob("*.webp"))
-    if len(existing_gens) < 48:
+    def needs_regen(out_path: Path, expected_size: tuple[int, int]) -> bool:
+        if force_portraits or not out_path.exists():
+            return True
+        try:
+            with Image.open(out_path) as existing:
+                return existing.size != expected_size
+        except Exception:
+            return True
+
+    def map_enemy_id(filename: str) -> str:
+        stem = Path(filename).stem.strip()
+        if stem in ENEMY_ID_MAP:
+            return ENEMY_ID_MAP[stem]
+        norm = re.sub(r"\s+", "_", stem)
+        if norm in ENEMY_ID_MAP:
+            return ENEMY_ID_MAP[norm]
+        return re.sub(r"\W+", "_", stem)
+
+    # 1. Generals (48 RGBA PNGs -> 560x560 WebP q88)
+    raw_gens = sorted((RAW_DIR / "generals").glob("*.png"))
+    if len(raw_gens) < 48:
         print("Fetching generals list...")
         gen_files = run_gdrive_ls(FOLDERS["generals"])
-        print(f"Found {len(gen_files)} generals.")
-        gen_ok = 0
         for f in gen_files:
-            name = f["name"]
-            m = re.search(r"_([a-z_]+)\.png$", name)
-            gid = m.group(1) if m else Path(name).stem
-            out_path = OUT_GENERALS / f"{gid}.webp"
-            if out_path.exists():
-                gen_ok += 1
-                continue
-            raw_path = RAW_DIR / "generals" / name
-            download_file(f["id"], raw_path)
-            im = Image.open(raw_path).convert("RGBA")
-            im = trim_and_fit(im, 320, bottom_align=True)
-            im.save(out_path, "WEBP", quality=86, method=4)
+            download_file(f["id"], RAW_DIR / "generals" / f["name"])
+        raw_gens = sorted((RAW_DIR / "generals").glob("*.png"))
+    gen_ok = 0
+    for raw_path in raw_gens:
+        m = re.search(r"_([a-z_]+)\.png$", raw_path.name)
+        gid = m.group(1) if m else raw_path.stem
+        out_path = OUT_GENERALS / f"{gid}.webp"
+        if not needs_regen(out_path, (GENERAL_SIZE, GENERAL_SIZE)):
             gen_ok += 1
-            print(f"  [gen {gen_ok}/{len(gen_files)}] {gid}.webp")
-    else:
-        print(f"Generals already present ({len(existing_gens)} webp).")
+            continue
+        with Image.open(raw_path) as src_im:
+            im = trim_and_fit(src_im.convert("RGBA"), GENERAL_SIZE, bottom_align=True)
+            im.save(out_path, "WEBP", quality=GENERAL_QUALITY, method=4)
+        gen_ok += 1
+        print(f"  [gen {gen_ok}/{len(raw_gens)}] {gid}.webp ({GENERAL_SIZE}x{GENERAL_SIZE})")
+    print(f"Generals ready: {gen_ok} webp @ {GENERAL_SIZE}x{GENERAL_SIZE} q{GENERAL_QUALITY}.")
 
-    # 2. Enemies (18 JPGs -> flood-fill transparent -> 280x280 WebP)
-    existing_en = list(OUT_ENEMIES.glob("*.webp"))
-    if len(existing_en) < 18:
+    # 2. Enemies (19 JPGs -> edge + enclosed pure-white pocket removal -> 420x420 WebP q88)
+    raw_ens = sorted((RAW_DIR / "enemies").glob("*.jpg"))
+    if len(raw_ens) < 19:
         print("Fetching enemies list...")
         en_files = run_gdrive_ls(FOLDERS["enemies"])
-        print(f"Found {len(en_files)} enemies.")
-        en_ok = 0
         for f in en_files:
-            stem = Path(f["name"]).stem.strip()
-            eid = ENEMY_ID_MAP.get(stem, re.sub(r"\W+", "_", stem))
-            out_path = OUT_ENEMIES / f"{eid}.webp"
-            if out_path.exists():
-                en_ok += 1
-                continue
-            raw_path = RAW_DIR / "enemies" / f["name"]
-            download_file(f["id"], raw_path)
-            im = Image.open(raw_path)
-            im = remove_white_bg_floodfill(im, threshold=236, soft=24)
-            im = trim_and_fit(im, 280, bottom_align=True)
-            im.save(out_path, "WEBP", quality=86, method=4)
+            download_file(f["id"], RAW_DIR / "enemies" / f["name"])
+        raw_ens = sorted((RAW_DIR / "enemies").glob("*.jpg"))
+    en_ok = 0
+    for raw_path in raw_ens:
+        eid = map_enemy_id(raw_path.name)
+        out_path = OUT_ENEMIES / f"{eid}.webp"
+        if not needs_regen(out_path, (ENEMY_SIZE, ENEMY_SIZE)):
             en_ok += 1
-            print(f"  [en {en_ok}/{len(en_files)}] {eid}.webp")
-    else:
-        print(f"Enemies already present ({len(existing_en)} webp).")
+            continue
+        with Image.open(raw_path) as src_im:
+            im = remove_white_bg_floodfill(src_im, threshold=236, soft=24, work_max=ENEMY_SIZE * 2)
+            im = trim_and_fit(im, ENEMY_SIZE, bottom_align=True)
+            im.save(out_path, "WEBP", quality=ENEMY_QUALITY, method=4)
+        en_ok += 1
+        print(f"  [en {en_ok}/{len(raw_ens)}] {eid}.webp ({ENEMY_SIZE}x{ENEMY_SIZE})")
+    print(f"Enemies ready: {en_ok} webp @ {ENEMY_SIZE}x{ENEMY_SIZE} q{ENEMY_QUALITY}.")
 
     # 3. Title screens (5 JPGs -> 1920x1080 WebP)
     existing_titles = list(OUT_TITLES.glob("*.webp"))

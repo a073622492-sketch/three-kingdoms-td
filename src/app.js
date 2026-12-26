@@ -1,4 +1,4 @@
-// 主控制器 v2.0：封面切換、聚賢閣＆寶物、太學兵法、三國圖鑑、編隊、關卡／無盡／試煉、戰場 HUD、竹簡政令與浮動選單
+// 主控制器 v2.1：全螢幕 F11、左巨型立繪鑑賞台、超寬部署台、穩定原地更新覺醒分支與武將速控列
 import { GENERALS, GENERAL_MAP, FACTIONS, ROLES, DEFAULT_SQUAD } from './data/generals.js';
 import { ENEMIES } from './data/enemies.js';
 import { NAMED_BONDS, COMBO_SKILLS, computeActiveBonds } from './data/bonds.js';
@@ -118,18 +118,25 @@ let lastHud = null;
 let lastWavePreviewKey = '';
 let lastBossWaveAlerted = -1;
 let lastDockSignature = '';
+let lastBranchGridKey = '';
+let lastTowerStatsKey = '';
+let lastTowerLevelShown = null;
 let isWavePreviewCollapsed = false;
 let toastTimers = { boss: null, combo: null, info: null };
 let stratMaxCd = { fire: 22, bagua: 26, rally: 30 };
 
-// 篩選狀態
+// 篩選與鑑賞台預覽狀態
 let rosterFilterFaction = 'all';
 let rosterFilterRole = 'all';
+let rosterPreviewId = null;
 let hallFilterFaction = 'all';
 let hallFilterState = 'all';
+let hallPreviewId = null;
 let codexFilterFaction = 'all';
 let codexFilterRole = 'all';
+let codexGenPreviewId = null;
 let codexFilterEnemy = 'all';
+let codexEnemyPreviewId = null;
 let selectedTreasureGenId = saveState.squad[0] || DEFAULT_SQUAD[0];
 
 function persist() {
@@ -214,10 +221,202 @@ function applyCover() {
   $('cover-name').textContent = c.name;
 }
 
+// ==================== 全螢幕切換 [F11] 與同步 ====================
+function isFullscreen() {
+  return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function updateFullscreenButtons() {
+  const txt = isFullscreen() ? '🗗 退出全螢幕' : '⛶ 全螢幕';
+  const titleTxt = isFullscreen() ? '退出全螢幕 (F11)' : '切換全螢幕 (F11)';
+  for (const id of ['btn-title-fullscreen', 'btn-battle-fullscreen']) {
+    const el = $(id);
+    if (el) {
+      el.textContent = txt;
+      el.title = titleTxt;
+    }
+  }
+}
+
+function toggleFullscreen() {
+  const el = document.documentElement;
+  if (!isFullscreen()) {
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (req) Promise.resolve(req.call(el)).catch(() => {});
+  } else {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (exit) Promise.resolve(exit.call(document)).catch(() => {});
+  }
+}
+
+document.addEventListener('fullscreenchange', updateFullscreenButtons);
+document.addEventListener('webkitfullscreenchange', updateFullscreenButtons);
+
+// ==================== 鑑賞台與戰術摘要輔助 ====================
+const TRAIT_SHORT = {
+  execute: '殘血處決',
+  summon: '召喚援軍',
+  charm: '魅惑反戈',
+  bounty: '賞金標記',
+  healer_ally: '護陣療傷',
+  fire_detonate: '烈焰引爆',
+  shuttle: '穿陣連刺',
+  lone_wolf: '孤狼無雙',
+  knockback: '震退暈眩',
+  frost_shatter: '寒霜碎擊',
+  snipe_crit: '狙擊爆傷',
+};
+
+function getTacticSummary(g) {
+  const parts = [];
+  if (g.role === 'vanguard') {
+    parts.push(`阻擋${g.blockCap ?? 3}`);
+  } else if (g.role === 'archer' && g.antiCav) {
+    parts.push('剋騎狙擊');
+  } else if (g.role === 'strategist') {
+    parts.push('無視物防');
+  } else if (g.role === 'siege') {
+    parts.push(g.buffAura > 0 ? '全軍光環' : '範圍轟炸');
+  }
+
+  if (g.trait?.type && TRAIT_SHORT[g.trait.type]) {
+    parts.push(TRAIT_SHORT[g.trait.type]);
+  } else if (g.burn > 0) {
+    parts.push('灼燒');
+  } else if (g.slow > 0) {
+    parts.push('緩速');
+  } else if (g.poison > 0) {
+    parts.push('劇毒');
+  } else if (g.stun > 0) {
+    parts.push('眩暈');
+  } else if (g.armorShred > 0) {
+    parts.push('破甲');
+  } else if (g.aoe > 0 && g.role !== 'siege') {
+    parts.push('範圍');
+  } else if (g.multi > 1) {
+    parts.push(`連射${g.multi}`);
+  } else {
+    parts.push(`射程${g.range}`);
+  }
+  return parts.slice(0, 2).join('・');
+}
+
+function buildGeneralShowcaseHtml(g, { statusTag = '', extraInfoHtml = '', actionsHtml = '', showTreasure = false } = {}) {
+  if (!g) {
+    return `<div class="sc-box" style="margin:auto;text-align:center;">目前篩選條件無符合名將</div>`;
+  }
+  const f = FACTIONS[g.faction];
+  const r = ROLES[g.role];
+  const traitTag = g.trait?.type ? (TRAIT_LABELS[g.trait.type] || g.trait.type) : '';
+  const tr = showTreasure ? getTreasureForGeneral(g.id) : null;
+  const branches = Array.isArray(g.branches) ? g.branches : [];
+  const combos = COMBO_SKILLS.filter((c) => c.members.includes(g.id));
+  const bonds = (NAMED_BONDS || []).filter((b) => b.members.includes(g.id));
+
+  const statPills = [
+    `軍餉 💰${g.cost}`,
+    `攻擊 ${g.dmg}`,
+    `攻速 ${g.rate}`,
+    `射程 ${g.range}`,
+  ];
+  if (g.role === 'vanguard') {
+    statPills.push(`生命 ${g.hp}`);
+    statPills.push(`阻擋 ${g.blockCap ?? 3}`);
+    statPills.push(`護甲 ${Math.round((g.armor || 0) * 100)}%`);
+    statPills.push(`重整 ${g.respawnSec ?? 8}s`);
+  } else {
+    if (g.armorShred > 0) statPills.push(`破甲 ${Math.round(g.armorShred * 100)}%`);
+    if (g.aoe > 0) statPills.push(`範圍 ${g.aoe}`);
+    if (g.slow > 0) statPills.push(`緩速 ${Math.round(g.slow * 100)}%`);
+    if (g.burn > 0) statPills.push(`灼燒 ${g.burn}/s`);
+    if (g.antiCav > 0) statPills.push(`剋騎 +${Math.round(g.antiCav * 100)}%`);
+  }
+
+  const comboChips = combos.map((c) => {
+    const partners = c.members.filter((id) => id !== g.id).map((id) => GENERAL_MAP[id]?.name || id).join('、');
+    return `<span class="bond-chip combo" title="${esc(c.desc)}">⚡ 連攜【${esc(c.name)}】× ${esc(partners)}</span>`;
+  }).join('');
+  const bondChips = bonds.map((b) => {
+    const partners = b.members.filter((id) => id !== g.id).map((id) => GENERAL_MAP[id]?.name || id).join('、');
+    return `<span class="bond-chip" style="color:${esc(f.color)}" title="${esc(b.desc)}">絆【${esc(b.name)}】× ${esc(partners)}</span>`;
+  }).join('');
+
+  return `
+    <div class="sc-art-stage">
+      <img src="${esc(g.img)}" alt="${esc(g.name)}" />
+    </div>
+    <div class="sc-title-row">
+      <span class="sc-name">${esc(g.name)}</span>
+      <span class="sc-tag" style="background:${f.color}">${esc(f.name)}</span>
+      <span class="sc-tag" style="background:#5c4026">${esc(r.name)}</span>
+      ${traitTag ? `<span class="sc-tag" style="background:#b45309">${esc(traitTag)}</span>` : ''}
+      ${tr ? `<span class="sc-tag" style="background:#d97706">${esc(tr.icon)} ${esc(tr.name)}</span>` : ''}
+      ${statusTag}
+    </div>
+    <div class="sc-stats">
+      ${statPills.map((s) => `<span class="sc-stat-pill">${esc(s)}</span>`).join('')}
+    </div>
+    <div class="sc-box">
+      <strong>專屬特性：</strong>${esc(g.passive || '—')}<br />
+      <strong>無雙【${esc(g.ultName)}】：</strong>${esc(g.ultDesc)}
+      ${extraInfoHtml ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed rgba(140,102,48,0.4);">${extraInfoHtml}</div>` : ''}
+    </div>
+    ${branches.length >= 2 ? `
+      <div class="sc-branches">
+        <div class="sc-br"><strong>Lv.3 分支A：${esc(branches[0].name)}</strong>${esc(branches[0].desc)}</div>
+        <div class="sc-br b"><strong>Lv.3 分支B：${esc(branches[1].name)}</strong>${esc(branches[1].desc)}</div>
+      </div>` : ''}
+    ${(comboChips || bondChips) ? `<div class="sc-combos">${comboChips}${bondChips}</div>` : ''}
+    ${actionsHtml ? `<div class="sc-actions">${actionsHtml}</div>` : ''}
+  `;
+}
+
+function buildEnemyShowcaseHtml(e) {
+  if (!e) {
+    return `<div class="sc-box" style="margin:auto;text-align:center;">目前篩選條件無符合敵軍</div>`;
+  }
+  const kind = e.boss ? '戰役首領' : e.elite ? '精英敵軍' : '一般敵軍';
+  const kindColor = e.boss ? '#991b1b' : e.elite ? '#7e22ce' : '#57534e';
+  const blockText = e.blockCost >= 99 ? '不可滿額阻擋' : `佔阻擋 ${e.blockCost ?? 1}`;
+  const skillName = e.bossSkill ? (BOSS_SKILL_LABELS[e.bossSkill] || e.bossSkill) : '';
+
+  const statPills = [
+    `HP ${e.hp}`,
+    `移速 ${e.speed}`,
+    `物防 ${Math.round((e.armor || 0) * 100)}%`,
+    `魔防 ${Math.round((e.magRes || 0) * 100)}%`,
+    blockText,
+    `近戰 ${e.meleeDmg ?? 0}`,
+    `賞金 💰${e.reward}`,
+    `扣防 ${e.leak}`,
+  ];
+
+  return `
+    <div class="sc-art-stage">
+      <img src="${esc(e.img)}" alt="${esc(e.name)}" />
+    </div>
+    <div class="sc-title-row">
+      <span class="sc-name">${esc(e.name)}</span>
+      <span class="sc-tag" style="background:${kindColor}">${kind}</span>
+      ${e.weaknessTag ? `<span class="weak-tag-lg">${esc(e.weaknessTag)}</span>` : ''}
+    </div>
+    <div class="sc-stats">
+      ${statPills.map((s) => `<span class="sc-stat-pill">${esc(s)}</span>`).join('')}
+    </div>
+    <div class="sc-box">
+      ${skillName ? `<div style="margin-bottom:6px;"><span class="boss-skill-tag">首領技：${esc(skillName)}</span></div>` : ''}
+      <strong>情報：</strong>${esc(e.desc || '—')}
+      ${e.fireWeak ? `<div style="margin-top:6px;color:#b91c1c;font-weight:800;">🔥 弱點倍率：受到火攻傷害 ×${e.fireWeak}</div>` : ''}
+      ${e.evade ? `<div style="margin-top:6px;color:#6b21a8;font-weight:800;">💨 閃避機率：${Math.round(e.evade * 100)}%（懼範圍技）</div>` : ''}
+    </div>
+  `;
+}
+
 // ==================== 主畫面 ====================
 applyCover();
 refreshMeritDisplays();
 updateAudioButtons();
+updateFullscreenButtons();
 
 $('btn-cycle-cover').addEventListener('click', () => {
   audio.unlock();
@@ -231,6 +430,8 @@ $('btn-title-bgm').addEventListener('click', () => { audio.unlock(); audio.toggl
 $('btn-title-sfx').addEventListener('click', () => { audio.unlock(); audio.toggleSfx(); updateAudioButtons(); });
 $('btn-bgm').addEventListener('click', () => { audio.unlock(); audio.toggleBgm(); updateAudioButtons(); });
 $('btn-sfx').addEventListener('click', () => { audio.unlock(); audio.toggleSfx(); updateAudioButtons(); });
+$('btn-title-fullscreen').addEventListener('click', () => { audio.unlock(); audio.playUiClick(); toggleFullscreen(); });
+$('btn-battle-fullscreen').addEventListener('click', () => { audio.unlock(); audio.playUiClick(); toggleFullscreen(); });
 
 $('btn-open-roster').addEventListener('click', () => {
   audio.unlock(); audio.playUiClick(); audio.setBgmMode('title');
@@ -270,6 +471,7 @@ $('btn-quick-start').addEventListener('click', () => {
 function openHallModal(tab = 'recruit', focusGenId = null) {
   if (focusGenId && GENERAL_MAP[focusGenId]) {
     selectedTreasureGenId = focusGenId;
+    hallPreviewId = focusGenId;
   }
   switchHallTab(tab);
   $('modal-hall').classList.remove('hidden');
@@ -327,56 +529,130 @@ $('hall-filter-state').querySelectorAll('.chip').forEach((btn) => {
   });
 });
 
+function recruitGeneral(gid) {
+  const res = SaveManager.unlockGeneral(saveState, gid);
+  if (res.ok) {
+    audio.playUpgrade();
+    hallPreviewId = gid;
+    refreshMeritDisplays();
+    renderHallRecruit();
+    if (!$('modal-roster').classList.contains('hidden')) renderRosterModal();
+    showToast('info', `🎉 成功招募名將【${esc(GENERAL_MAP[gid].name)}】！`, 2200);
+  } else {
+    audio.playUiClick();
+    showToast('info', esc(res.reason || '無法招募'), 2000);
+  }
+}
+
+function renderHallShowcase() {
+  const g = hallPreviewId ? GENERAL_MAP[hallPreviewId] : null;
+  if (!g) {
+    $('hall-showcase').innerHTML = buildGeneralShowcaseHtml(null);
+    return;
+  }
+  const owned = saveState.unlockedGenerals.includes(g.id);
+  const sandboxOnly = !owned && saveState.sandboxAllUnlocked;
+  const cost = Math.max(0, Number(g.recruitCost || 0));
+  const canBuy = (saveState.merit || 0) >= cost;
+
+  const statusTag = owned
+    ? `<span class="sc-tag" style="background:#166534">已收歸帳下</span>`
+    : sandboxOnly
+      ? `<span class="sc-tag" style="background:#7e22ce">沙盒體驗中</span>`
+      : `<span class="sc-tag" style="background:#52525b">未招募</span>`;
+
+  const extraInfoHtml = owned
+    ? `<strong>狀態：</strong>已解鎖，可隨時編入陣容出戰。`
+    : `<strong>解鎖條件：</strong>${esc(getUnlockHint(g))}${sandboxOnly ? '（沙盒模式目前可免費出戰）' : ''}`;
+
+  const actionsHtml = owned
+    ? `<button class="ink-btn green" disabled>已招募（可於陣容編隊）</button>`
+    : sandboxOnly
+      ? (cost > 0
+          ? `<button class="ink-btn gold" data-hall-sc-recruit="${esc(g.id)}" ${canBuy ? '' : 'disabled'}>永久招募（${cost} 戰功）</button>`
+          : `<button class="ink-btn" disabled>沙盒解鎖中</button>`)
+      : `<button class="ink-btn gold" data-hall-sc-recruit="${esc(g.id)}" ${canBuy ? '' : 'disabled'}>立即招募（${cost} 戰功）</button>`;
+
+  $('hall-showcase').innerHTML = buildGeneralShowcaseHtml(g, { statusTag, extraInfoHtml, actionsHtml });
+}
+
+function updateHallPreviewHighlight() {
+  $('hall-recruit-grid').querySelectorAll('.hall-card').forEach((card) => {
+    card.classList.toggle('previewing', card.dataset.gid === hallPreviewId);
+  });
+}
+
 function renderHallRecruit() {
   const list = GENERALS.filter((g) => {
     if (hallFilterFaction !== 'all' && g.faction !== hallFilterFaction) return false;
-    const owned = saveState.unlockedGenerals.includes(g.id);
     const unlocked = isGeneralUnlocked(g.id);
     if (hallFilterState === 'locked' && unlocked) return false;
     if (hallFilterState === 'unlocked' && !unlocked) return false;
     return true;
   });
 
-  $('hall-recruit-grid').innerHTML = list.map((g) => {
-    const f = FACTIONS[g.faction];
-    const r = ROLES[g.role];
-    const owned = saveState.unlockedGenerals.includes(g.id);
-    const sandboxOnly = !owned && saveState.sandboxAllUnlocked;
-    const cost = Math.max(0, Number(g.recruitCost || 0));
-    const canBuy = (saveState.merit || 0) >= cost;
-    return `
-      <div class="hall-card ${owned || sandboxOnly ? 'unlocked' : 'locked'}">
-        <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
-        <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
-        <div class="gen-name">${esc(g.name)}</div>
-        <div class="gen-role">${esc(r.name)}｜💰${g.cost}｜${esc(g.ultName)}</div>
-        <div class="hall-unlock-hint">${owned ? '已收歸帳下' : sandboxOnly ? '沙盒體驗中' : esc(getUnlockHint(g))}</div>
-        ${owned
-          ? `<span class="hall-status-pill">已招募</span>`
-          : sandboxOnly
-            ? `<span class="hall-status-pill sandbox">沙盒解鎖</span>
-               ${cost > 0 ? `<button class="ink-btn gold sm" data-recruit="${esc(g.id)}" ${canBuy ? '' : 'disabled'}>永久招募 (${cost} 功)</button>` : ''}`
-            : `<button class="ink-btn gold sm" data-recruit="${esc(g.id)}" ${canBuy ? '' : 'disabled'}>招募 (${cost} 戰功)</button>`
-        }
-      </div>`;
-  }).join('');
+  if (!list.some((g) => g.id === hallPreviewId)) {
+    hallPreviewId = list[0]?.id || null;
+  }
 
-  $('hall-recruit-grid').querySelectorAll('button[data-recruit]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const gid = btn.dataset.recruit;
-      const res = SaveManager.unlockGeneral(saveState, gid);
-      if (res.ok) {
-        audio.playUpgrade();
-        refreshMeritDisplays();
-        renderHallRecruit();
-        showToast('info', `🎉 成功招募名將【${esc(GENERAL_MAP[gid].name)}】！`, 2200);
-      } else {
-        audio.playUiClick();
-        showToast('info', esc(res.reason || '無法招募'), 2000);
-      }
-    });
-  });
+  $('hall-recruit-grid').innerHTML = list.length === 0
+    ? `<div class="sc-box" style="grid-column:1/-1;text-align:center;">目前篩選條件下無符合名將</div>`
+    : list.map((g) => {
+        const f = FACTIONS[g.faction];
+        const r = ROLES[g.role];
+        const owned = saveState.unlockedGenerals.includes(g.id);
+        const sandboxOnly = !owned && saveState.sandboxAllUnlocked;
+        const cost = Math.max(0, Number(g.recruitCost || 0));
+        const canBuy = (saveState.merit || 0) >= cost;
+        return `
+          <div class="hall-card ${owned || sandboxOnly ? 'unlocked' : 'locked'} ${g.id === hallPreviewId ? 'previewing' : ''}" data-gid="${esc(g.id)}">
+            <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
+            <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
+            <div class="gen-name">${esc(g.name)}</div>
+            <div class="gen-role">${esc(r.name)}｜💰${g.cost}</div>
+            <div class="hall-unlock-hint">${owned ? '已收歸帳下' : sandboxOnly ? '沙盒體驗中' : esc(getUnlockHint(g))}</div>
+            ${owned
+              ? `<span class="hall-status-pill">已招募</span>`
+              : sandboxOnly
+                ? `<span class="hall-status-pill sandbox">沙盒解鎖</span>
+                   ${cost > 0 ? `<button class="ink-btn gold sm" data-recruit="${esc(g.id)}" ${canBuy ? '' : 'disabled'}>永久招募 (${cost} 功)</button>` : ''}`
+                : `<button class="ink-btn gold sm" data-recruit="${esc(g.id)}" ${canBuy ? '' : 'disabled'}>招募 (${cost} 功)</button>`
+            }
+          </div>`;
+      }).join('');
+
+  renderHallShowcase();
 }
+
+$('hall-recruit-grid').addEventListener('mouseover', (e) => {
+  const card = e.target.closest('.hall-card');
+  if (!card || card.dataset.gid === hallPreviewId) return;
+  hallPreviewId = card.dataset.gid;
+  updateHallPreviewHighlight();
+  renderHallShowcase();
+});
+
+$('hall-recruit-grid').addEventListener('click', (e) => {
+  const recruitBtn = e.target.closest('button[data-recruit]');
+  if (recruitBtn) {
+    e.stopPropagation();
+    recruitGeneral(recruitBtn.dataset.recruit);
+    return;
+  }
+  const card = e.target.closest('.hall-card');
+  if (card && card.dataset.gid !== hallPreviewId) {
+    audio.playUiClick();
+    hallPreviewId = card.dataset.gid;
+    updateHallPreviewHighlight();
+    renderHallShowcase();
+  }
+});
+
+$('hall-showcase').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-hall-sc-recruit]');
+  if (!btn || btn.disabled) return;
+  recruitGeneral(btn.dataset.hallScRecruit);
+});
 
 function renderHallTreasures() {
   const unlockedGens = GENERALS.filter((g) => isGeneralUnlocked(g.id));
@@ -601,52 +877,73 @@ $('codex-filter-enemy').querySelectorAll('.chip').forEach((btn) => {
   });
 });
 
+function renderCodexGenShowcase() {
+  const g = codexGenPreviewId ? GENERAL_MAP[codexGenPreviewId] : null;
+  $('codex-gen-showcase').innerHTML = buildGeneralShowcaseHtml(g);
+}
+
+function updateCodexGenHighlight() {
+  $('codex-generals-grid').querySelectorAll('.codex-mini-card').forEach((card) => {
+    card.classList.toggle('previewing', card.dataset.gid === codexGenPreviewId);
+  });
+}
+
 function renderCodexGenerals() {
   const list = GENERALS.filter((g) =>
     (codexFilterFaction === 'all' || g.faction === codexFilterFaction) &&
     (codexFilterRole === 'all' || g.role === codexFilterRole)
   );
 
-  $('codex-generals-grid').innerHTML = list.map((g) => {
-    const f = FACTIONS[g.faction];
-    const r = ROLES[g.role];
-    const traitTag = g.trait?.type ? (TRAIT_LABELS[g.trait.type] || g.trait.type) : '';
-    const branches = Array.isArray(g.branches) ? g.branches : [];
-    const combos = COMBO_SKILLS.filter((c) => c.members.includes(g.id));
-    const vanguardLine = g.role === 'vanguard'
-      ? `｜HP ${g.hp}｜阻擋 ${g.blockCap}｜護甲 ${Math.round((g.armor || 0) * 100)}%`
-      : '';
-    return `
-      <div class="codex-card">
-        <div class="codex-top">
-          <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
-          <div>
-            <div class="codex-title-line">
-              <span class="codex-name">${esc(g.name)}</span>
-              <span class="fac-tag" style="background:${f.color}">${esc(f.name)}</span>
-              <span class="fac-tag" style="background:#5c4026">${esc(r.name)}</span>
-              ${traitTag ? `<span class="fac-tag" style="background:#b45309">${esc(traitTag)}</span>` : ''}
-            </div>
-            <div class="codex-stats">
-              軍餉 💰${g.cost}｜攻 ${g.dmg}｜速 ${g.rate}｜距 ${g.range}${vanguardLine}
-            </div>
-          </div>
-        </div>
-        <div class="codex-block">
-          <strong>特性：</strong>${esc(g.passive || '—')}<br />
-          <strong>無雙【${esc(g.ultName)}】：</strong>${esc(g.ultDesc)}
-        </div>
-        ${branches.length >= 2 ? `
-          <div class="codex-branches">
-            <div class="cb-box"><strong>分支A：${esc(branches[0].name)}</strong>${esc(branches[0].desc)}</div>
-            <div class="cb-box b"><strong>分支B：${esc(branches[1].name)}</strong>${esc(branches[1].desc)}</div>
-          </div>` : ''}
-        ${combos.length > 0 ? `
-          <div class="codex-combos">
-            ${combos.map((c) => `<span class="bond-chip combo" title="${esc(c.desc)}">連攜：${esc(c.name)}</span>`).join('')}
-          </div>` : ''}
-      </div>`;
-  }).join('');
+  if (!list.some((g) => g.id === codexGenPreviewId)) {
+    codexGenPreviewId = list[0]?.id || null;
+  }
+
+  $('codex-generals-grid').innerHTML = list.length === 0
+    ? `<div class="sc-box" style="grid-column:1/-1;text-align:center;">目前篩選條件下無符合名將</div>`
+    : list.map((g) => {
+        const f = FACTIONS[g.faction];
+        const r = ROLES[g.role];
+        return `
+          <div class="codex-mini-card ${g.id === codexGenPreviewId ? 'previewing' : ''}" data-gid="${esc(g.id)}">
+            <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
+            <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
+            <div class="gen-name">${esc(g.name)}</div>
+            <div class="gen-role">${esc(r.name)}｜💰${g.cost}</div>
+            <div class="gen-ult">${esc(g.ultName)}</div>
+          </div>`;
+      }).join('');
+
+  renderCodexGenShowcase();
+}
+
+$('codex-generals-grid').addEventListener('mouseover', (e) => {
+  const card = e.target.closest('.codex-mini-card');
+  if (!card || card.dataset.gid === codexGenPreviewId) return;
+  codexGenPreviewId = card.dataset.gid;
+  updateCodexGenHighlight();
+  renderCodexGenShowcase();
+});
+
+$('codex-generals-grid').addEventListener('click', (e) => {
+  const card = e.target.closest('.codex-mini-card');
+  if (!card || card.dataset.gid === codexGenPreviewId) return;
+  audio.playUiClick();
+  codexGenPreviewId = card.dataset.gid;
+  updateCodexGenHighlight();
+  renderCodexGenShowcase();
+});
+
+function renderCodexEnemyShowcase() {
+  const enemy = codexEnemyPreviewId ? ENEMIES[codexEnemyPreviewId] : null;
+  const pane = $('codex-enemy-showcase');
+  pane.classList.toggle('boss-mode', Boolean(enemy?.boss));
+  pane.innerHTML = buildEnemyShowcaseHtml(enemy);
+}
+
+function updateCodexEnemyHighlight() {
+  $('codex-enemies-grid').querySelectorAll('.codex-mini-card').forEach((card) => {
+    card.classList.toggle('previewing', card.dataset.eid === codexEnemyPreviewId);
+  });
 }
 
 function renderCodexEnemies() {
@@ -658,34 +955,44 @@ function renderCodexEnemies() {
     return true;
   });
 
-  $('codex-enemies-grid').innerHTML = list.map((e) => {
-    const kind = e.boss ? '首領' : e.elite ? '精英' : '一般';
-    const kindColor = e.boss ? '#991b1b' : e.elite ? '#7e22ce' : '#57534e';
-    const blockText = e.blockCost >= 99 ? '不可滿額阻擋' : `佔阻擋 ${e.blockCost ?? 1}`;
-    const skillName = e.bossSkill ? (BOSS_SKILL_LABELS[e.bossSkill] || e.bossSkill) : '';
-    return `
-      <div class="codex-card ${e.boss ? 'boss' : ''}">
-        <div class="codex-top">
-          <img src="${esc(e.img)}" alt="${esc(e.name)}" loading="lazy" />
-          <div>
-            <div class="codex-title-line">
-              <span class="codex-name">${esc(e.name)}</span>
-              <span class="fac-tag" style="background:${kindColor}">${kind}</span>
-              ${e.weaknessTag ? `<span class="weak-tag-lg">${esc(e.weaknessTag)}</span>` : ''}
-            </div>
-            <div class="codex-stats">
-              HP ${e.hp}｜速 ${e.speed}｜${blockText}｜賞金 💰${e.reward}｜扣防 ${e.leak}<br />
-              物防 ${Math.round((e.armor || 0) * 100)}%｜魔防 ${Math.round((e.magRes || 0) * 100)}%｜近戰 ${e.meleeDmg ?? 0}
-            </div>
-          </div>
-        </div>
-        <div class="codex-block">
-          ${skillName ? `<span class="boss-skill-tag">首領技：${esc(skillName)}</span> ` : ''}
-          ${esc(e.desc || '')}
-        </div>
-      </div>`;
-  }).join('');
+  if (!list.some((e) => e.id === codexEnemyPreviewId)) {
+    codexEnemyPreviewId = list[0]?.id || null;
+  }
+
+  $('codex-enemies-grid').innerHTML = list.length === 0
+    ? `<div class="sc-box" style="grid-column:1/-1;text-align:center;">目前篩選條件下無符合敵軍</div>`
+    : list.map((e) => {
+        const kind = e.boss ? '首領' : e.elite ? '精英' : '一般';
+        const kindColor = e.boss ? '#991b1b' : e.elite ? '#7e22ce' : '#57534e';
+        return `
+          <div class="codex-mini-card ${e.boss ? 'boss' : ''} ${e.id === codexEnemyPreviewId ? 'previewing' : ''}" data-eid="${esc(e.id)}">
+            <span class="fac-badge" style="background:${kindColor}">${kind}</span>
+            <img src="${esc(e.img)}" alt="${esc(e.name)}" loading="lazy" />
+            <div class="gen-name">${esc(e.name)}</div>
+            <div class="gen-role">HP ${e.hp}｜速 ${e.speed}</div>
+            ${e.weaknessTag ? `<div class="gen-ult">${esc(e.weaknessTag)}</div>` : ''}
+          </div>`;
+      }).join('');
+
+  renderCodexEnemyShowcase();
 }
+
+$('codex-enemies-grid').addEventListener('mouseover', (e) => {
+  const card = e.target.closest('.codex-mini-card');
+  if (!card || card.dataset.eid === codexEnemyPreviewId) return;
+  codexEnemyPreviewId = card.dataset.eid;
+  updateCodexEnemyHighlight();
+  renderCodexEnemyShowcase();
+});
+
+$('codex-enemies-grid').addEventListener('click', (e) => {
+  const card = e.target.closest('.codex-mini-card');
+  if (!card || card.dataset.eid === codexEnemyPreviewId) return;
+  audio.playUiClick();
+  codexEnemyPreviewId = card.dataset.eid;
+  updateCodexEnemyHighlight();
+  renderCodexEnemyShowcase();
+});
 
 $('btn-close-codex').addEventListener('click', () => {
   audio.playUiClick();
@@ -693,6 +1000,88 @@ $('btn-close-codex').addEventListener('click', () => {
 });
 
 // ==================== 武將陣容編隊 ====================
+function toggleSquadGeneral(id) {
+  const g = GENERAL_MAP[id];
+  if (!g) return;
+  const unlocked = isGeneralUnlocked(id);
+  const idx = saveState.squad.indexOf(id);
+  if (idx >= 0) {
+    if (saveState.squad.length <= 1) {
+      audio.playUiClick();
+      showToast('info', '陣容至少需保留 1 位出戰武將！', 2000);
+      return;
+    }
+    audio.playUiClick();
+    saveState.squad.splice(idx, 1);
+    rosterPreviewId = id;
+    persist();
+    renderRosterModal();
+    return;
+  }
+  if (!unlocked) {
+    audio.playUiClick();
+    rosterPreviewId = id;
+    updateRosterPreviewHighlight();
+    renderRosterShowcase();
+    showToast('info', `【${esc(g.name)}】尚未解鎖，可前往「聚賢閣」招募或開啟沙盒模式！`, 2600);
+    return;
+  }
+  if (saveState.squad.length >= 12) {
+    audio.playUiClick();
+    showToast('info', '編隊上限 12 位武將，請先卸下一位再新增。', 2200);
+    return;
+  }
+  audio.playUiClick();
+  saveState.squad.push(id);
+  rosterPreviewId = id;
+  persist();
+  renderRosterModal();
+}
+
+function renderRosterShowcase() {
+  const g = rosterPreviewId ? GENERAL_MAP[rosterPreviewId] : null;
+  if (!g) {
+    $('roster-showcase').innerHTML = buildGeneralShowcaseHtml(null);
+    return;
+  }
+  const unlocked = isGeneralUnlocked(g.id);
+  const sel = saveState.squad.includes(g.id);
+  const tr = getTreasureForGeneral(g.id);
+
+  const statusTag = sel
+    ? `<span class="sc-tag" style="background:var(--vermilion)">✓ 已編入出戰</span>`
+    : unlocked
+      ? `<span class="sc-tag" style="background:#166534">可出戰</span>`
+      : `<span class="sc-tag" style="background:#52525b">未招募</span>`;
+
+  const extraInfoHtml = !unlocked
+    ? `<strong>解鎖方式：</strong>${esc(getUnlockHint(g))}`
+    : (tr ? `<strong>佩帶寶物：</strong>${esc(tr.icon)} ${esc(tr.name)}（${esc(tr.desc)}）` : `<strong>佩帶寶物：</strong>尚未裝備寶物`);
+
+  const actionsHtml = unlocked
+    ? `
+      <button class="ink-btn ${sel ? 'red' : 'green'}" data-roster-toggle="${esc(g.id)}" ${sel && saveState.squad.length <= 1 ? 'disabled' : ''}>
+        ${sel ? '移出陣容' : '加入出戰陣容'}
+      </button>
+      <button class="ink-btn gold" data-roster-tr="${esc(g.id)}">
+        ${tr ? `${esc(tr.icon)} 更換寶物` : '＋ 裝備寶物'}
+      </button>`
+    : `<button class="ink-btn gold" data-roster-hall="${esc(g.id)}">前往聚賢閣招募</button>`;
+
+  $('roster-showcase').innerHTML = buildGeneralShowcaseHtml(g, {
+    statusTag,
+    extraInfoHtml,
+    actionsHtml,
+    showTreasure: true,
+  });
+}
+
+function updateRosterPreviewHighlight() {
+  $('roster-grid').querySelectorAll('.gen-card').forEach((card) => {
+    card.classList.toggle('previewing', card.dataset.gid === rosterPreviewId);
+  });
+}
+
 function renderRosterModal() {
   $('squad-count').textContent = `${saveState.squad.length} / 12`;
   const squadGens = saveState.squad.map((id) => GENERAL_MAP[id]).filter(Boolean);
@@ -712,76 +1101,87 @@ function renderRosterModal() {
 
   $('roster-bonds').innerHTML = (badgeHtml || comboHtml)
     ? badgeHtml + comboHtml
-    : '<span style="font-size:12px;color:#6c4f2b">目前未觸發羈絆（同陣營或同兵種 2 人以上即可啟動；特定名將可啟動連攜技）</span>';
+    : '<span style="font-size:15px;color:#6c4f2b;font-weight:700;">目前未觸發羈絆（同陣營或同兵種 2 人以上即可啟動；特定名將可啟動連攜技）</span>';
 
   const list = GENERALS.filter((g) =>
     (rosterFilterFaction === 'all' || g.faction === rosterFilterFaction) &&
     (rosterFilterRole === 'all' || g.role === rosterFilterRole)
   );
 
-  $('roster-grid').innerHTML = list.map((g) => {
-    const f = FACTIONS[g.faction];
-    const r = ROLES[g.role];
-    const unlocked = isGeneralUnlocked(g.id);
-    const sel = saveState.squad.includes(g.id);
-    const tr = getTreasureForGeneral(g.id);
-    return `
-      <div class="gen-card ${sel ? 'selected' : ''} ${unlocked ? '' : 'locked'}" data-gid="${esc(g.id)}" data-unlocked="${unlocked ? '1' : '0'}">
-        <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
-        ${sel ? '<span class="sel-mark">✓</span>' : (!unlocked ? '<span class="lock-mark">未招募</span>' : '')}
-        <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
-        <div class="gen-name">${esc(g.name)}</div>
-        <div class="gen-role">${esc(r.name)}｜💰${g.cost}</div>
-        <div class="gen-ult">${esc(g.ultName)}</div>
-        ${unlocked
-          ? `<div class="gen-tr-row">
-               <button class="gen-tr-btn ${tr ? 'equipped' : ''}" data-open-tr="${esc(g.id)}" title="${tr ? esc(tr.desc) : '前往聚賢閣裝備寶物'}">
-                 ${tr ? `${esc(tr.icon)} ${esc(tr.name)}` : '＋寶物'}
-               </button>
-             </div>`
-          : `<div class="gen-lock-hint">請至聚賢閣招募或通關</div>`
-        }
-      </div>`;
-  }).join('');
+  if (!list.some((g) => g.id === rosterPreviewId)) {
+    rosterPreviewId = list[0]?.id || null;
+  }
 
-  $('roster-grid').querySelectorAll('button[data-open-tr]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      audio.playUiClick();
-      openHallModal('treasures', btn.dataset.openTr);
-    });
-  });
+  $('roster-grid').innerHTML = list.length === 0
+    ? `<div class="sc-box" style="grid-column:1/-1;text-align:center;">目前篩選條件下無符合名將</div>`
+    : list.map((g) => {
+        const f = FACTIONS[g.faction];
+        const r = ROLES[g.role];
+        const unlocked = isGeneralUnlocked(g.id);
+        const sel = saveState.squad.includes(g.id);
+        const tr = getTreasureForGeneral(g.id);
+        return `
+          <div class="gen-card ${sel ? 'selected' : ''} ${unlocked ? '' : 'locked'} ${g.id === rosterPreviewId ? 'previewing' : ''}" data-gid="${esc(g.id)}" data-unlocked="${unlocked ? '1' : '0'}">
+            <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
+            ${sel ? '<span class="sel-mark">✓</span>' : (!unlocked ? '<span class="lock-mark">未招募</span>' : '')}
+            <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
+            <div class="gen-name">${esc(g.name)}</div>
+            <div class="gen-role">${esc(r.name)}｜💰${g.cost}</div>
+            <div class="gen-ult">${esc(g.ultName)}</div>
+            ${unlocked
+              ? `<div class="gen-tr-row">
+                   <button class="gen-tr-btn ${tr ? 'equipped' : ''}" data-open-tr="${esc(g.id)}" title="${tr ? esc(tr.desc) : '前往聚賢閣裝備寶物'}">
+                     ${tr ? `${esc(tr.icon)} ${esc(tr.name)}` : '＋寶物'}
+                   </button>
+                 </div>`
+              : `<div class="gen-lock-hint">請至聚賢閣招募或通關</div>`
+            }
+          </div>`;
+      }).join('');
 
-  $('roster-grid').querySelectorAll('.gen-card').forEach((card) => {
-    card.addEventListener('click', () => {
-      const id = card.dataset.gid;
-      const unlocked = card.dataset.unlocked === '1';
-      const idx = saveState.squad.indexOf(id);
-      if (idx >= 0) {
-        if (saveState.squad.length <= 1) return;
-        audio.playUiClick();
-        saveState.squad.splice(idx, 1);
-        persist();
-        renderRosterModal();
-        return;
-      }
-      if (!unlocked) {
-        audio.playUiClick();
-        showToast('info', `【${esc(GENERAL_MAP[id]?.name || '')}】尚未解鎖，可前往「聚賢閣」招募或開啟沙盒模式！`, 2600);
-        return;
-      }
-      if (saveState.squad.length >= 12) {
-        audio.playUiClick();
-        showToast('info', '編隊上限 12 位武將，請先卸下一位再新增。', 2200);
-        return;
-      }
-      audio.playUiClick();
-      saveState.squad.push(id);
-      persist();
-      renderRosterModal();
-    });
-  });
+  renderRosterShowcase();
 }
+
+$('roster-grid').addEventListener('mouseover', (e) => {
+  const card = e.target.closest('.gen-card');
+  if (!card || card.dataset.gid === rosterPreviewId) return;
+  rosterPreviewId = card.dataset.gid;
+  updateRosterPreviewHighlight();
+  renderRosterShowcase();
+});
+
+$('roster-grid').addEventListener('click', (e) => {
+  const trBtn = e.target.closest('button[data-open-tr]');
+  if (trBtn) {
+    e.stopPropagation();
+    audio.playUiClick();
+    openHallModal('treasures', trBtn.dataset.openTr);
+    return;
+  }
+  const card = e.target.closest('.gen-card');
+  if (card) {
+    toggleSquadGeneral(card.dataset.gid);
+  }
+});
+
+$('roster-showcase').addEventListener('click', (e) => {
+  const toggleBtn = e.target.closest('button[data-roster-toggle]');
+  if (toggleBtn && !toggleBtn.disabled) {
+    toggleSquadGeneral(toggleBtn.dataset.rosterToggle);
+    return;
+  }
+  const trBtn = e.target.closest('button[data-roster-tr]');
+  if (trBtn) {
+    audio.playUiClick();
+    openHallModal('treasures', trBtn.dataset.rosterTr);
+    return;
+  }
+  const hallBtn = e.target.closest('button[data-roster-hall]');
+  if (hallBtn) {
+    audio.playUiClick();
+    openHallModal('recruit', hallBtn.dataset.rosterHall);
+  }
+});
 
 $('filter-faction').querySelectorAll('.chip').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1067,22 +1467,42 @@ function renderHeroDock(h) {
   const autoBtn = $('btn-auto-ult');
   autoBtn.classList.toggle('active', Boolean(h.autoUlt));
 
+  const container = $('hero-dock-slots');
   const towers = Array.isArray(h.deployedTowers) ? h.deployedTowers : [];
   if (towers.length === 0) {
     if (lastDockSignature !== 'empty') {
       lastDockSignature = 'empty';
-      $('hero-dock-slots').innerHTML = '<span class="dock-empty">點擊戰場空地招募武將或屯田</span>';
+      container.innerHTML = '<span class="dock-empty">點擊戰場空地招募武將或屯田</span>';
     }
     return;
   }
 
-  const sig = towers.map((t) =>
-    `${t.slotId}:${t.id}:${t.level}:${Math.round(t.hp || 0)}:${Math.round(t.rage || 0)}:${Math.ceil(t.respawnTimer || 0)}:${t.sealedClicks || 0}`
-  ).join('|');
-  if (sig === lastDockSignature) return;
-  lastDockSignature = sig;
+  // Structural signature strictly tracks ONLY slotId:id list so HP/rage/respawn/level ticks NEVER rebuild DOM nodes!
+  const sig = towers.map((t) => `${t.slotId}:${t.id}`).join('|');
+  if (sig !== lastDockSignature) {
+    lastDockSignature = sig;
+    container.innerHTML = towers.map((t, idx) => {
+      const isVanguard = t.role === 'vanguard';
+      const keyNum = idx < 9 ? String(idx + 1) : '';
+      return `
+        <button class="dock-hero" data-slot="${esc(t.slotId)}" title="">
+          <span class="dock-key${keyNum ? '' : ' hidden'}">${keyNum}</span>
+          <span class="dock-lv">L${t.level}</span>
+          <img src="${esc(t.img)}" alt="${esc(t.name)}" />
+          <span class="dock-status-badge hidden"></span>
+          <span class="dock-name">${esc(t.name)}</span>
+          <span class="dock-bars">
+            ${isVanguard ? `<span class="dock-bar"><span class="dock-bar-fill hp" style="width:100%"></span></span>` : ''}
+            <span class="dock-bar"><span class="dock-bar-fill rage" style="width:0%"></span></span>
+          </span>
+        </button>`;
+    }).join('');
+  }
 
-  $('hero-dock-slots').innerHTML = towers.map((t, idx) => {
+  const buttons = container.querySelectorAll('.dock-hero');
+  towers.forEach((t, idx) => {
+    const btn = buttons[idx];
+    if (!btn) return;
     const keyNum = idx < 9 ? String(idx + 1) : '';
     const maxRage = t.maxRage || 100;
     const ragePct = Math.max(0, Math.min(100, Math.round(((t.rage || 0) / maxRage) * 100)));
@@ -1091,10 +1511,10 @@ function renderHeroDock(h) {
     const hpPct = isVanguard && t.maxHp > 0 ? Math.max(0, Math.min(100, Math.round(((t.hp || 0) / t.maxHp) * 100))) : 0;
     const isDown = (t.respawnTimer || 0) > 0;
     const isSealed = (t.sealedClicks || 0) > 0;
-    const cls = ['dock-hero'];
-    if (ready) cls.push('ready');
-    if (isDown) cls.push('down');
-    if (isSealed) cls.push('sealed');
+
+    btn.classList.toggle('ready', ready);
+    btn.classList.toggle('down', isDown);
+    btn.classList.toggle('sealed', isSealed);
 
     const title = isSealed
       ? `${t.name}（被封印！請點擊場上解封）`
@@ -1103,44 +1523,67 @@ function renderHeroDock(h) {
         : ready
           ? `${t.name} 無雙就緒！點擊或按 [${keyNum || '-'}] 施放`
           : `${t.name} Lv.${t.level}（怒氣 ${ragePct}%）`;
+    if (btn.title !== title) btn.title = title;
 
-    return `
-      <button class="${cls.join(' ')}" data-slot="${esc(t.slotId)}" title="${esc(title)}">
-        ${keyNum ? `<span class="dock-key">${keyNum}</span>` : ''}
-        <span class="dock-lv">L${t.level}</span>
-        <img src="${esc(t.img)}" alt="${esc(t.name)}" />
-        ${isSealed
-          ? `<span class="dock-status-badge sealed">封${t.sealedClicks}</span>`
-          : isDown
-            ? `<span class="dock-status-badge down">${Math.ceil(t.respawnTimer)}s</span>`
-            : ready
-              ? `<span class="dock-status-badge">無雙就緒</span>`
-              : ''}
-        <span class="dock-name">${esc(t.name)}</span>
-        <span class="dock-bars">
-          ${isVanguard ? `<span class="dock-bar"><span class="dock-bar-fill hp" style="width:${isDown ? 0 : hpPct}%"></span></span>` : ''}
-          <span class="dock-bar"><span class="dock-bar-fill rage" style="width:${ragePct}%"></span></span>
-        </span>
-      </button>`;
-  }).join('');
+    const lvEl = btn.querySelector('.dock-lv');
+    const lvTxt = `L${t.level}`;
+    if (lvEl && lvEl.textContent !== lvTxt) lvEl.textContent = lvTxt;
 
-  $('hero-dock-slots').querySelectorAll('.dock-hero').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      audio.unlock();
-      const slotId = btn.dataset.slot;
-      if (!engine.triggerUltimate(slotId)) {
-        const slot = currentMap.slots?.find((s) => s.id === slotId);
-        const t = engine.getTowerAtSlot(slotId);
-        if (slot && t) openTowerPopover(t, slot);
+    const keyEl = btn.querySelector('.dock-key');
+    if (keyEl) {
+      if (keyEl.textContent !== keyNum) keyEl.textContent = keyNum;
+      keyEl.classList.toggle('hidden', !keyNum);
+    }
+
+    const badgeEl = btn.querySelector('.dock-status-badge');
+    if (badgeEl) {
+      if (isSealed) {
+        badgeEl.className = 'dock-status-badge sealed';
+        const txt = `封${t.sealedClicks}`;
+        if (badgeEl.textContent !== txt) badgeEl.textContent = txt;
+      } else if (isDown) {
+        badgeEl.className = 'dock-status-badge down';
+        const txt = `${Math.ceil(t.respawnTimer)}s`;
+        if (badgeEl.textContent !== txt) badgeEl.textContent = txt;
+      } else if (ready) {
+        badgeEl.className = 'dock-status-badge';
+        if (badgeEl.textContent !== '無雙就緒') badgeEl.textContent = '無雙就緒';
+      } else {
+        badgeEl.className = 'dock-status-badge hidden';
       }
-    });
+    }
+
+    if (isVanguard) {
+      const hpFill = btn.querySelector('.dock-bar-fill.hp');
+      if (hpFill) {
+        const w = `${isDown ? 0 : hpPct}%`;
+        if (hpFill.style.width !== w) hpFill.style.width = w;
+      }
+    }
+    const rageFill = btn.querySelector('.dock-bar-fill.rage');
+    if (rageFill) {
+      const w = `${ragePct}%`;
+      if (rageFill.style.width !== w) rageFill.style.width = w;
+    }
   });
 }
+
+$('hero-dock-slots').addEventListener('click', (e) => {
+  const btn = e.target.closest('.dock-hero');
+  if (!btn) return;
+  audio.unlock();
+  const slotId = btn.dataset.slot;
+  if (!engine.triggerUltimate(slotId)) {
+    const slot = currentMap.slots?.find((s) => s.id === slotId);
+    const t = engine.getTowerAtSlot(slotId);
+    if (slot && t) openTowerPopover(t, slot);
+  }
+});
 
 function renderHud(h) {
   lastHud = h;
   $('hud-gold').textContent = h.gold;
-  $('hud-interest').textContent = `(+${h.interestPreview ?? Math.min(180, Math.floor((h.gold || 0) * 0.1))})`;
+  $('hud-interest').textContent = `(+${h.interestPreview ?? Math.min(120, Math.floor((h.gold || 0) * 0.1))})`;
 
   const granaryIncome = h.granaryIncome || 0;
   $('hud-granary').textContent = `+${granaryIncome}`;
@@ -1289,19 +1732,26 @@ document.querySelectorAll('.strat-btn').forEach((btn) => {
   });
 });
 
-// ==================== 浮動選單（建塔／軍糧屯田所／武將操作） ====================
-function positionPopover(el, normX, normY, w = 348, h = 290) {
+// ==================== 浮動選單（超寬部署台／軍糧屯田所／武將指揮面板） ====================
+function positionPopover(el, normX, normY, fallbackH = 300) {
   const wrap = $('battle-wrapper').getBoundingClientRect();
-  const px = normX * wrap.width;
-  const py = normY * wrap.height;
-  const left = Math.min(Math.max(12, px - w / 2), wrap.width - w - 12);
-  const top = py > wrap.height * 0.54 ? Math.max(54, py - h - 22) : Math.min(wrap.height - h - 78, py + 28);
-  el.style.left = `${left}px`;
-  el.style.top = `${Math.max(50, top)}px`;
+  const realH = el.offsetHeight || fallbackH;
+  const wrapH = wrap.height || 720;
+  const py = normY * wrapH;
+  const minTop = 58;
+  const maxTop = Math.max(minTop, wrapH - realH - 16);
+  // Centered horizontally via CSS (`left: 50% !important; transform: translateX(-50%)`)
+  el.style.left = '';
+  const desiredTop = py > wrapH * 0.52 ? py - realH - 28 : py + 32;
+  const top = Math.min(Math.max(minTop, desiredTop), maxTop);
+  el.style.top = `${Math.round(top)}px`;
 }
 
 function closePopovers() {
   activeSlot = null;
+  lastBranchGridKey = '';
+  lastTowerStatsKey = '';
+  lastTowerLevelShown = null;
   $('build-popover').classList.add('hidden');
   $('granary-popover').classList.add('hidden');
   $('tower-popover').classList.add('hidden');
@@ -1354,40 +1804,53 @@ function openBuildPopover(slot) {
   const squadGens = saveState.squad.map((id) => GENERAL_MAP[id]).filter(Boolean);
   $('build-grid').innerHTML = squadGens.map((g) => {
     const f = FACTIONS[g.faction];
+    const r = ROLES[g.role];
     const deployed = isGeneralAlreadyDeployed(g.id);
     const trialBlocked = Boolean(trial?.allowedFactions?.length && !trial.allowedFactions.includes(g.faction));
-    const afford = engine.gold >= g.cost;
     const tr = getTreasureForGeneral(g.id);
-    const disabled = deployed || trialBlocked || !afford;
+    const tactic = getTacticSummary(g);
     const allowHint = trialBlocked
       ? `限${trial.allowedFactions.map((fid) => FACTIONS[fid]?.short || fid).join('/')}`
       : '';
+    const stampTxt = deployed ? '已上陣' : (trialBlocked ? allowHint : '');
+    const stampCls = deployed ? 'build-stamp' : (trialBlocked ? 'build-stamp trial' : 'build-stamp hidden');
     return `
-      <button class="build-item ${deployed ? 'deployed' : ''}" data-gid="${esc(g.id)}" ${disabled ? 'disabled' : ''} title="${esc(g.name)}｜${esc(ROLES[g.role].name)}｜${esc(g.passive || g.ultDesc)}">
+      <button class="build-item ${deployed ? 'deployed' : ''}" data-gid="${esc(g.id)}" title="${esc(g.name)}｜${esc(f.name)}・${esc(r.name)}｜${esc(g.passive || g.ultDesc)}">
         <span class="build-fac-dot" style="background:${f.color}">${esc(f.short)}</span>
         ${tr ? `<span class="build-tr-dot" title="${esc(tr.name)}">${esc(tr.icon)}</span>` : ''}
         <img src="${esc(g.img)}" alt="${esc(g.name)}" />
-        ${deployed ? '<span class="build-stamp">已上陣</span>' : (trialBlocked ? `<span class="build-stamp trial">${esc(allowHint)}</span>` : '')}
+        <span class="${stampCls}">${esc(stampTxt)}</span>
         <div class="build-name">${esc(g.name)}</div>
+        <div class="build-role-line">${esc(f.short)}・${esc(r.name)}</div>
+        <div class="build-tactic">${esc(tactic)}</div>
         <div class="build-cost">💰${g.cost}</div>
       </button>`;
   }).join('');
 
-  $('build-grid').querySelectorAll('.build-item').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (engine.buildTower(slot.id, btn.dataset.gid)) {
-        closePopovers();
-      }
-    });
-  });
-
+  // Giant bottom horizontal deployment bench anchored via CSS `.build-bench` — do NOT clamp to narrow slot width
+  const pop = $('build-popover');
+  pop.style.left = '';
+  pop.style.top = '';
   refreshBuildPopoverButtons();
-  positionPopover($('build-popover'), slot.x, slot.y, 348, 310);
-  $('build-popover').classList.remove('hidden');
+  pop.classList.remove('hidden');
 }
 
+$('build-grid').addEventListener('click', (e) => {
+  const btn = e.target.closest('.build-item');
+  if (!btn || btn.disabled || !activeSlot) return;
+  if (engine.buildTower(activeSlot.id, btn.dataset.gid)) {
+    closePopovers();
+  }
+});
+
 function refreshBuildPopoverButtons() {
-  $('btn-build-granary').disabled = engine.gold < GRANARY_COST;
+  const gold = engine.gold ?? 0;
+  const goldLive = $('build-gold-live');
+  if (goldLive) {
+    const gTxt = `💰 ${gold}`;
+    if (goldLive.textContent !== gTxt) goldLive.textContent = gTxt;
+  }
+  $('btn-build-granary').disabled = gold < GRANARY_COST;
   $('granary-build-cost').textContent = `💰${GRANARY_COST}`;
   const trial = getActiveTrial(currentMap?.id);
   $('build-grid').querySelectorAll('.build-item').forEach((btn) => {
@@ -1395,8 +1858,22 @@ function refreshBuildPopoverButtons() {
     if (!g) return;
     const deployed = isGeneralAlreadyDeployed(g.id);
     const trialBlocked = Boolean(trial?.allowedFactions?.length && !trial.allowedFactions.includes(g.faction));
-    btn.disabled = deployed || trialBlocked || engine.gold < g.cost;
+    const nextDisabled = deployed || trialBlocked || gold < g.cost;
+    if (btn.disabled !== nextDisabled) btn.disabled = nextDisabled;
     btn.classList.toggle('deployed', deployed);
+    const stamp = btn.querySelector('.build-stamp');
+    if (stamp) {
+      if (deployed) {
+        stamp.className = 'build-stamp';
+        if (stamp.textContent !== '已上陣') stamp.textContent = '已上陣';
+      } else if (trialBlocked) {
+        const allowHint = `限${trial.allowedFactions.map((fid) => FACTIONS[fid]?.short || fid).join('/')}`;
+        stamp.className = 'build-stamp trial';
+        if (stamp.textContent !== allowHint) stamp.textContent = allowHint;
+      } else {
+        stamp.className = 'build-stamp hidden';
+      }
+    }
   });
 }
 
@@ -1413,8 +1890,9 @@ function openGranaryPopover(granary, slot) {
   $('build-popover').classList.add('hidden');
   $('tower-popover').classList.add('hidden');
   refreshGranaryPopover(granary);
-  positionPopover($('granary-popover'), slot.x, slot.y, 270, 165);
-  $('granary-popover').classList.remove('hidden');
+  const pop = $('granary-popover');
+  pop.classList.remove('hidden');
+  positionPopover(pop, slot.x, slot.y, 220);
 }
 
 function refreshGranaryPopover(granary) {
@@ -1457,11 +1935,15 @@ $('btn-granary-sell').addEventListener('click', () => {
 
 function openTowerPopover(tower, slot) {
   activeSlot = slot;
+  lastBranchGridKey = '';
+  lastTowerStatsKey = '';
+  lastTowerLevelShown = null;
   $('build-popover').classList.add('hidden');
   $('granary-popover').classList.add('hidden');
+  const pop = $('tower-popover');
+  pop.classList.remove('hidden');
   refreshTowerPopover(tower);
-  positionPopover($('tower-popover'), slot.x, slot.y, 356, 300);
-  $('tower-popover').classList.remove('hidden');
+  positionPopover(pop, slot.x, slot.y, 440);
 }
 
 function refreshTowerPopover(t) {
@@ -1470,19 +1952,27 @@ function refreshTowerPopover(t) {
   const r = ROLES[g.role];
   const eff = engine.getEffectiveStats(t);
   const upCost = engine.getUpgradeCost(t);
-  const ready = (t.rage || 0) >= g.maxRage && !(t.respawnTimer > 0) && !(t.sealClicksLeft > 0 || t.sealedClicks > 0);
   const sealedCount = t.sealClicksLeft ?? t.sealedClicks ?? 0;
+  const ready = (t.rage || 0) >= g.maxRage && !(t.respawnTimer > 0) && !(sealedCount > 0);
   const tr = getTreasureForGeneral(g.id);
   const sellRefund = Math.round((t.invested || g.cost) * 0.75);
 
   const chosenBranchName = t.branch?.name || t.branchName || null;
   const branchLabel = chosenBranchName ? `・${chosenBranchName}` : (t.branchId ? `・分支${t.branchId}` : '');
-  $('tower-title').textContent = `${g.name} Lv.${t.level}（${f.short}・${r.name}${branchLabel}）`;
-  $('tower-img').src = g.img;
+  const titleTxt = `${g.name} Lv.${t.level}（${f.short}・${r.name}${branchLabel}）`;
+  const titleEl = $('tower-title');
+  if (titleEl.textContent !== titleTxt) titleEl.textContent = titleTxt;
+
+  const imgEl = $('tower-img');
+  if (imgEl.dataset.src !== g.img) {
+    imgEl.src = g.img;
+    imgEl.dataset.src = g.img;
+  }
 
   const trBadge = $('tower-tr-badge');
   if (tr) {
-    trBadge.textContent = `${tr.icon} ${tr.name}`;
+    const trTxt = `${tr.icon} ${tr.name}`;
+    if (trBadge.textContent !== trTxt) trBadge.textContent = trTxt;
     trBadge.title = tr.desc;
     trBadge.classList.remove('hidden');
   } else {
@@ -1491,20 +1981,31 @@ function refreshTowerPopover(t) {
 
   const sealEl = $('tower-seal-warning');
   if (sealedCount > 0) {
-    sealEl.textContent = `⚠ 遭首領封印！請直接點擊畫布上此武將破封（剩餘 ${sealedCount} 次）`;
+    const sTxt = `⚠ 遭首領封印！請直接點擊畫布上此武將破封（剩餘 ${sealedCount} 次）`;
+    if (sealEl.textContent !== sTxt) sealEl.textContent = sTxt;
     sealEl.classList.remove('hidden');
   } else {
     sealEl.classList.add('hidden');
   }
 
-  $('tower-meta').textContent = `無雙：${g.ultName}｜擊殺 ${t.kills || 0}`;
+  const metaTxt = `無雙：${g.ultName}｜擊殺 ${t.kills || 0}`;
+  const metaEl = $('tower-meta');
+  if (metaEl.textContent !== metaTxt) metaEl.textContent = metaTxt;
+
+  const atkVal = Math.round(eff.dmg ?? g.dmg);
+  const rateVal = (eff.rate ?? g.rate).toFixed(2);
+  const rangeVal = Math.round(eff.range ?? g.range);
   const shredPct = Math.round(((eff.armorShred ?? g.armorShred) || 0) * 100);
-  $('tower-stats').innerHTML = `
-    <span class="tstat-chip">攻擊 ${Math.round(eff.dmg ?? g.dmg)}</span>
-    <span class="tstat-chip">攻速 ${(eff.rate ?? g.rate).toFixed(2)}</span>
-    <span class="tstat-chip">射程 ${Math.round(eff.range ?? g.range)}</span>
-    <span class="tstat-chip">破甲 ${shredPct}%</span>
-  `;
+  const statsKey = `${atkVal}:${rateVal}:${rangeVal}:${shredPct}`;
+  if (statsKey !== lastTowerStatsKey) {
+    lastTowerStatsKey = statsKey;
+    $('tower-stats').innerHTML = `
+      <span class="tstat-chip">攻擊 ${atkVal}</span>
+      <span class="tstat-chip">攻速 ${rateVal}</span>
+      <span class="tstat-chip">射程 ${rangeVal}</span>
+      <span class="tstat-chip">破甲 ${shredPct}%</span>
+    `;
+  }
 
   const isVanguard = g.role === 'vanguard';
   const hpWrap = $('tower-vanguard-hp');
@@ -1516,11 +2017,17 @@ function refreshTowerPopover(t) {
     const maxHp = Math.max(1, Math.round(t.maxHp ?? eff.maxHp ?? g.hp ?? 1));
     const blockCap = t.blockCap ?? eff.blockCap ?? g.blockCap ?? 3;
     const pct = Math.round((curHp / maxHp) * 100);
-    $('tower-hp-text').textContent = (t.respawnTimer || 0) > 0
+    const hpTxt = (t.respawnTimer || 0) > 0
       ? `重整中 ${Math.ceil(t.respawnTimer)}s`
       : `HP ${curHp}/${maxHp}`;
-    $('tower-block-text').textContent = `阻擋上限 ${blockCap}`;
-    $('tower-hp-fill').style.width = `${(t.respawnTimer || 0) > 0 ? 0 : pct}%`;
+    const hpTextEl = $('tower-hp-text');
+    if (hpTextEl.textContent !== hpTxt) hpTextEl.textContent = hpTxt;
+    const blockTxt = `阻擋上限 ${blockCap}`;
+    const blockEl = $('tower-block-text');
+    if (blockEl.textContent !== blockTxt) blockEl.textContent = blockTxt;
+    const hpW = `${(t.respawnTimer || 0) > 0 ? 0 : pct}%`;
+    const hpFill = $('tower-hp-fill');
+    if (hpFill.style.width !== hpW) hpFill.style.width = hpW;
     hpWrap.classList.remove('hidden');
     rallyBtn.classList.remove('hidden');
     targetBtn.classList.add('hidden');
@@ -1529,60 +2036,95 @@ function refreshTowerPopover(t) {
     rallyBtn.classList.add('hidden');
     targetBtn.classList.remove('hidden');
     const mode = t.targetMode || 'first';
-    targetBtn.textContent = `🎯 集火：${TARGET_MODE_LABELS[mode] || '最前'}`;
+    const tgtTxt = `🎯 集火：${TARGET_MODE_LABELS[mode] || '最前'}`;
+    if (targetBtn.textContent !== tgtTxt) targetBtn.textContent = tgtTxt;
   }
 
-  $('tower-passive').textContent = g.passive || g.ultDesc;
+  const passiveTxt = g.passive || g.ultDesc;
+  const passiveEl = $('tower-passive');
+  if (passiveEl.textContent !== passiveTxt) passiveEl.textContent = passiveTxt;
 
   const ultBtn = $('btn-tower-ult');
   ultBtn.disabled = !ready;
-  ultBtn.textContent = sealedCount > 0
+  const ultTxt = sealedCount > 0
     ? '封印中'
     : (t.respawnTimer || 0) > 0
       ? `重整 ${Math.ceil(t.respawnTimer)}s`
       : ready
         ? '施放無雙！'
         : `集氣 ${Math.round(((t.rage || 0) / g.maxRage) * 100)}%`;
+  if (ultBtn.textContent !== ultTxt) ultBtn.textContent = ultTxt;
 
-  // Lv1->Lv2 單按鈕 vs Lv2->Lv3 A/B 雙覺醒分支卡片
+  // Lv1->Lv2 單按鈕 vs Lv2->Lv3 A/B 雙覺醒分支卡片（結構鍵穩定，原地更新絕不吞點擊！）
   const singleRow = $('tower-upgrade-single');
   const branchWrap = $('tower-branch-wrap');
   const branches = Array.isArray(g.branches) ? g.branches : [];
+  const levelChanged = lastTowerLevelShown !== null && lastTowerLevelShown !== t.level;
+  lastTowerLevelShown = t.level;
 
-  if (t.level === 2 && upCost !== null && branches.length >= 2) {
+  if (t.level === 2 && upCost !== null && branches.length >= 2 && activeSlot) {
     singleRow.classList.add('hidden');
     branchWrap.classList.remove('hidden');
-    $('tower-branch-cost').textContent = `💰${upCost}`;
-    $('tower-branch-grid').innerHTML = branches.map((br, i) => `
-      <button class="branch-card ${i === 1 ? 'branch-b' : ''}" data-branch="${esc(br.id)}" ${engine.gold < upCost ? 'disabled' : ''}>
-        <span class="branch-tag">分支 ${esc(br.id)}</span>
-        <span class="branch-name">${esc(br.name)}</span>
-        <span class="branch-desc">${esc(br.desc)}</span>
-      </button>`).join('');
-    $('tower-branch-grid').querySelectorAll('.branch-card').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!activeSlot) return;
-        if (engine.upgradeTower(activeSlot.id, btn.dataset.branch)) {
-          const updated = engine.getTowerAtSlot(activeSlot.id);
-          if (updated) refreshTowerPopover(updated);
-        }
-      });
+    const costTxt = `💰${upCost}`;
+    const costEl = $('tower-branch-cost');
+    if (costEl.textContent !== costTxt) costEl.textContent = costTxt;
+
+    const branchKey = `${activeSlot.id}:${g.id}:${t.level}`;
+    const grid = $('tower-branch-grid');
+    if (branchKey !== lastBranchGridKey) {
+      lastBranchGridKey = branchKey;
+      grid.innerHTML = branches.map((br, i) => `
+        <button class="branch-card ${i === 1 ? 'branch-b' : ''}" data-branch="${esc(br.id)}">
+          <span class="branch-tag">分支 ${esc(br.id)}</span>
+          <span class="branch-name">${esc(br.name)}</span>
+          <span class="branch-desc">${esc(br.desc)}</span>
+          <span class="branch-cta">⚡ 點此覺醒（💰${upCost}）</span>
+        </button>`).join('');
+    }
+    const affordable = engine.gold >= upCost;
+    const ctaTxt = `⚡ 點此覺醒（💰${upCost}）`;
+    grid.querySelectorAll('.branch-card').forEach((btn) => {
+      if (btn.disabled !== !affordable) btn.disabled = !affordable;
+      const cta = btn.querySelector('.branch-cta');
+      if (cta && cta.textContent !== ctaTxt) cta.textContent = ctaTxt;
     });
-    $('btn-tower-sell-branch').textContent = `遣散 +${sellRefund}`;
+    const sellTxt = `遣散 +${sellRefund}`;
+    const sellBranchBtn = $('btn-tower-sell-branch');
+    if (sellBranchBtn.textContent !== sellTxt) sellBranchBtn.textContent = sellTxt;
   } else {
+    lastBranchGridKey = '';
     branchWrap.classList.add('hidden');
     singleRow.classList.remove('hidden');
     const upBtn = $('btn-tower-upgrade');
     if (upCost === null) {
       upBtn.disabled = true;
-      upBtn.textContent = chosenBranchName ? `已覺醒：${chosenBranchName}` : '已滿級';
+      const maxTxt = chosenBranchName ? `已覺醒：${chosenBranchName}` : '已滿級';
+      if (upBtn.textContent !== maxTxt) upBtn.textContent = maxTxt;
     } else {
-      upBtn.disabled = engine.gold < upCost;
-      upBtn.textContent = `升級 Lv.${t.level + 1} 💰${upCost}`;
+      const nextDisabled = engine.gold < upCost;
+      if (upBtn.disabled !== nextDisabled) upBtn.disabled = nextDisabled;
+      const upTxt = `升級 Lv.${t.level + 1} 💰${upCost}`;
+      if (upBtn.textContent !== upTxt) upBtn.textContent = upTxt;
     }
-    $('btn-tower-sell').textContent = `遣散 +${sellRefund}`;
+    const sellTxt = `遣散 +${sellRefund}`;
+    const sellBtn = $('btn-tower-sell');
+    if (sellBtn.textContent !== sellTxt) sellBtn.textContent = sellTxt;
+  }
+
+  if (levelChanged && activeSlot && !$('tower-popover').classList.contains('hidden')) {
+    positionPopover($('tower-popover'), activeSlot.x, activeSlot.y, 440);
   }
 }
+
+// 單一穩定事件委派監聽器，確保高頻 HUD 刷新永不遺失覺醒分支點擊
+$('tower-branch-grid').addEventListener('click', (e) => {
+  const btn = e.target.closest('.branch-card');
+  if (!btn || btn.disabled || !activeSlot) return;
+  if (engine.upgradeTower(activeSlot.id, btn.dataset.branch)) {
+    const updated = engine.getTowerAtSlot(activeSlot.id);
+    if (updated) refreshTowerPopover(updated);
+  }
+});
 
 $('btn-tower-rally').addEventListener('click', () => {
   if (!activeSlot || typeof engine.startRallyPlacement !== 'function') return;
@@ -1766,9 +2308,15 @@ $('btn-result-title').addEventListener('click', () => {
 
 // ==================== 全域快捷鍵 ====================
 document.addEventListener('keydown', (e) => {
+  const key = e.key;
+  if (key === 'F11') {
+    e.preventDefault();
+    toggleFullscreen();
+    return;
+  }
+
   if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
 
-  const key = e.key;
   const lower = key.toLowerCase();
 
   // Esc：取消瞄準／駐守旗，否則關閉浮動選單或非強制彈窗
