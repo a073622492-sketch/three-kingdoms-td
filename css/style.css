@@ -490,6 +490,16 @@ button, select {
   white-space: nowrap;
   box-shadow: 0 5px 16px rgba(0, 0, 0, 0.62);
 }
+.mode-banner.hero-move {
+  border-color: #fde047;
+  color: #fef9c3;
+  box-shadow: 0 0 20px rgba(253, 224, 71, 0.48), 0 5px 16px rgba(0, 0, 0, 0.68);
+}
+.mode-banner.reinforce {
+  border-color: #34d399;
+  color: #d1fae5;
+  box-shadow: 0 0 20px rgba(52, 211, 153, 0.46), 0 5px 16px rgba(0, 0, 0, 0.68);
+}
 
 /* 非阻塞 Toast（BOSS / 連攜 / 訊息） */
 .toast-stack {
@@ -624,9 +634,26 @@ button, select {
   gap: 4px;
 }
 .wp-e-cnt { color: #fde047; font-size: 16px; flex-shrink: 0; font-weight: 900; }
+.wp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.wp-flying {
+  display: inline-block;
+  font-size: 13px;
+  font-weight: 900;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, #0284c7, #0369a1);
+  color: #e0f2fe;
+  border: 1px solid #7dd3fc;
+  line-height: 1.2;
+}
 .wp-weak {
   display: inline-block;
-  margin-top: 3px;
+  margin-top: 2px;
   font-size: 14px;
   font-weight: 800;
   padding: 2px 7px;
@@ -651,27 +678,195 @@ button, select {
 }
 .wp-cta:hover { filter: brightness(1.16); }
 
+/* ==================== 左下親征主將指揮卡 (#hero-command-card) ==================== */
+.hero-command-card {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  width: clamp(252px, 21vw, 276px);
+  z-index: 21;
+  background: linear-gradient(180deg, rgba(36, 25, 17, 0.95), rgba(18, 12, 8, 0.97));
+  border: 2px solid #f59e0b;
+  border-radius: 14px;
+  padding: 8px 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.78), inset 0 0 12px rgba(245, 158, 11, 0.14);
+  backdrop-filter: blur(5px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.hero-command-card.is-down {
+  border-color: #ef4444;
+  opacity: 0.88;
+}
+.hero-cmd-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hero-cmd-portrait {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.25), rgba(12, 9, 7, 0.8));
+  border: 2px solid #d4a03a;
+  overflow: hidden;
+}
+.hero-cmd-portrait img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.hero-command-card.is-down .hero-cmd-portrait img {
+  filter: grayscale(0.85) brightness(0.6);
+}
+.hero-cmd-respawn {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(127, 29, 29, 0.82);
+  color: #fef2f2;
+  font-size: 13px;
+  font-weight: 900;
+  text-align: center;
+}
+.hero-cmd-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hero-cmd-name {
+  font-size: 15px;
+  font-weight: 900;
+  color: #fde68a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hero-cmd-hp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hero-cmd-hp-track {
+  flex: 1;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+.hero-cmd-hp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #16a34a, #4ade80);
+  transition: width 0.15s;
+}
+.hero-cmd-hp-text {
+  font-size: 13px;
+  font-weight: 800;
+  color: #dcfce7;
+  white-space: nowrap;
+}
+.hero-cmd-xp-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(212, 160, 58, 0.25);
+  overflow: hidden;
+}
+.hero-cmd-xp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #3b82f6, #60a5fa, #93c5fd);
+  transition: width 0.18s;
+}
+.hero-cmd-btns {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr 1fr;
+  gap: 5px;
+}
+.hero-cmd-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 4px 3px;
+  border-radius: 8px;
+  border: 1.5px solid #8c6630;
+  background: rgba(54, 38, 24, 0.94);
+  color: #fef3c7;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  line-height: 1.15;
+  white-space: nowrap;
+  transition: transform 0.1s, border-color 0.14s, background 0.14s;
+}
+.hero-cmd-btn:hover:not(:disabled) {
+  border-color: #fde047;
+  transform: translateY(-1px);
+}
+.hero-cmd-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.hero-cmd-btn.move {
+  border-color: #60a5fa;
+  background: linear-gradient(180deg, rgba(30, 58, 138, 0.9), rgba(23, 37, 84, 0.94));
+}
+.hero-cmd-btn.move.aiming {
+  border-color: #fde047;
+  background: linear-gradient(180deg, #b45309, #7c2d12);
+  box-shadow: 0 0 14px rgba(253, 224, 71, 0.85);
+}
+.hero-cmd-btn.move.moving {
+  border-color: #93c5fd;
+  box-shadow: 0 0 10px rgba(96, 165, 250, 0.55);
+}
+.hero-cmd-btn.skill {
+  border-color: #38bdf8;
+  background: linear-gradient(180deg, rgba(12, 74, 110, 0.92), rgba(8, 47, 73, 0.95));
+}
+.hero-cmd-btn.ult {
+  border-color: #f59e0b;
+  background: linear-gradient(180deg, rgba(153, 27, 27, 0.92), rgba(120, 53, 15, 0.95));
+}
+.hero-btn-cd {
+  font-size: 13px;
+  color: #fde047;
+  font-weight: 900;
+}
+
 /* ==================== 底部放大武將速控列 (#hero-dock) ==================== */
 .hero-dock-wrap {
   position: absolute;
-  left: 10px;
-  right: 375px;
+  left: clamp(270px, 22.3vw, 298px);
+  right: clamp(354px, 28.4vw, 420px);
   bottom: 10px;
   z-index: 20;
   pointer-events: none;
   display: flex;
   align-items: flex-end;
+  justify-content: center;
 }
 
 .hero-dock {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   max-width: 100%;
   background: linear-gradient(180deg, rgba(30, 22, 16, 0.92), rgba(16, 11, 8, 0.96));
   border: 2px solid rgba(212, 160, 58, 0.8);
   border-radius: 14px;
-  padding: 6px 10px;
+  padding: 5px 9px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.75);
   pointer-events: auto;
   backdrop-filter: blur(5px);
@@ -682,14 +877,14 @@ button, select {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
-  padding: 10px 10px;
+  padding: 8px 8px;
   border-radius: 10px;
   border: 1.5px solid rgba(212, 160, 58, 0.6);
   background: rgba(45, 34, 24, 0.9);
   color: #f3e5cc;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   cursor: pointer;
   line-height: 1.2;
@@ -697,8 +892,8 @@ button, select {
   transition: all 0.15s;
 }
 .auto-ult-chip .auto-dot {
-  width: 12px;
-  height: 12px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
   background: #6b7280;
   box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
@@ -717,25 +912,25 @@ button, select {
 .hero-dock-slots {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   overflow-x: auto;
-  padding: 6px 4px 4px;
+  padding: 6px 4px 3px;
   max-width: 100%;
 }
 
 .dock-empty {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: #d6c3a4;
-  padding: 12px 14px;
+  padding: 12px 10px;
   white-space: nowrap;
 }
 
 .dock-hero {
   position: relative;
   flex-shrink: 0;
-  width: clamp(84px, 6.8vw, 102px);
-  padding: 5px 5px 6px;
+  width: clamp(78px, 6.2vw, 94px);
+  padding: 4px 4px 5px;
   border-radius: 11px;
   background: rgba(42, 32, 24, 0.94);
   border: 2.5px solid rgba(140, 102, 48, 0.72);
@@ -744,7 +939,7 @@ button, select {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   transition: transform 0.12s, border-color 0.15s, box-shadow 0.15s;
 }
 .dock-hero:hover {
@@ -771,7 +966,7 @@ button, select {
   background: #1c1612;
   border: 1.5px solid #d4a03a;
   color: #fde047;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 900;
   line-height: 19px;
   text-align: center;
@@ -785,18 +980,18 @@ button, select {
   background: #3d2c1e;
   border: 1.5px solid #d4a03a;
   color: #fef3c7;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 800;
   line-height: 19px;
 }
 .dock-hero img {
-  width: clamp(60px, 5vw, 76px);
-  height: clamp(60px, 5vw, 76px);
+  width: clamp(50px, 4.1vw, 66px);
+  height: clamp(50px, 4.1vw, 66px);
   object-fit: contain;
   border-radius: 8px;
 }
 .dock-name {
-  font-size: 15.5px;
+  font-size: 14px;
   font-weight: 800;
   line-height: 1.1;
   max-width: 100%;
@@ -808,12 +1003,12 @@ button, select {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   margin-top: 2px;
 }
 .dock-bar {
   width: 100%;
-  height: 8px;
+  height: 7px;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.72);
   overflow: hidden;
@@ -826,12 +1021,12 @@ button, select {
 
 .dock-status-badge {
   position: absolute;
-  bottom: 42px;
+  bottom: 36px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 2px 6px;
+  padding: 2px 5px;
   border-radius: 5px;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 900;
   white-space: nowrap;
   background: rgba(0, 0, 0, 0.9);
@@ -841,41 +1036,57 @@ button, select {
 .dock-status-badge.sealed { color: #f3e8ff; background: rgba(88, 28, 135, 0.95); border-color: #d8b4fe; }
 .dock-status-badge.down { color: #fecaca; background: rgba(127, 29, 29, 0.95); border-color: #f87171; }
 
-/* ==================== 右下放大三大全軍錦囊 ==================== */
+/* ==================== 右下放大四大全軍錦囊 ([R] / [Q] / [W] / [E]) ==================== */
 .hud-stratagems {
   position: absolute;
-  right: 12px;
+  right: 10px;
   bottom: 10px;
   display: flex;
-  gap: 10px;
+  gap: 6px;
   z-index: 20;
 }
 
 .strat-btn {
   position: relative;
   overflow: hidden;
-  width: 110px;
-  padding: 10px 6px 8px;
-  border-radius: 14px;
+  width: clamp(78px, 6.4vw, 94px);
+  padding: 8px 4px 7px;
+  border-radius: 13px;
   background: linear-gradient(180deg, rgba(64, 46, 30, 0.96), rgba(30, 21, 14, 0.98));
   border: 2.5px solid var(--gold);
   color: #fef3c7;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   cursor: pointer;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.68);
   transition: transform 0.12s, box-shadow 0.15s;
+}
+.strat-btn.reinforce {
+  border-color: #34d399;
+  background: linear-gradient(180deg, rgba(16, 86, 62, 0.96), rgba(10, 44, 32, 0.98));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.68), inset 0 0 12px rgba(52, 211, 153, 0.22);
+}
+.strat-btn.reinforce .strat-cd {
+  color: #a7f3d0;
 }
 .strat-btn:hover:not(:disabled) {
   transform: translateY(-3px);
   box-shadow: 0 0 22px rgba(253, 224, 71, 0.72);
 }
+.strat-btn.reinforce:hover:not(:disabled) {
+  box-shadow: 0 0 22px rgba(52, 211, 153, 0.78);
+}
 .strat-btn.aiming {
   border-color: #fde047;
   background: rgba(168, 40, 28, 0.95);
   box-shadow: 0 0 26px rgba(251, 146, 60, 0.95);
+}
+.strat-btn.reinforce.aiming {
+  border-color: #6ee7b7;
+  background: linear-gradient(180deg, #047857, #065f46);
+  box-shadow: 0 0 26px rgba(52, 211, 153, 0.95);
 }
 .strat-btn:disabled {
   opacity: 0.75;
@@ -884,16 +1095,16 @@ button, select {
 }
 .strat-key {
   position: absolute;
-  top: 4px;
-  left: 6px;
-  font-size: 14.5px;
+  top: 3px;
+  left: 4px;
+  font-size: 13px;
   font-weight: 900;
   color: #fde68a;
-  background: rgba(0, 0, 0, 0.62);
+  background: rgba(0, 0, 0, 0.65);
   border: 1px solid rgba(212, 160, 58, 0.62);
   border-radius: 5px;
-  padding: 0 6px;
-  line-height: 20px;
+  padding: 0 5px;
+  line-height: 18px;
   z-index: 2;
 }
 .strat-cd-overlay {
@@ -907,9 +1118,9 @@ button, select {
   z-index: 1;
   transition: height 0.15s linear;
 }
-.strat-icon { font-size: 30px; position: relative; z-index: 2; line-height: 1.1; }
-.strat-name { font-size: 16px; font-weight: 800; position: relative; z-index: 2; }
-.strat-cd { font-size: 14.5px; color: #fde047; font-weight: 800; position: relative; z-index: 2; }
+.strat-icon { font-size: clamp(24px, 2.2vw, 28px); position: relative; z-index: 2; line-height: 1.1; }
+.strat-name { font-size: clamp(13.5px, 1.05vw, 15px); font-weight: 800; position: relative; z-index: 2; white-space: nowrap; }
+.strat-cd { font-size: 13.5px; color: #fde047; font-weight: 800; position: relative; z-index: 2; }
 
 /* ==================== 浮動面板通用 ==================== */
 .popover {
@@ -955,14 +1166,14 @@ button, select {
 }
 .popover-close:hover { background: var(--vermilion); color: #fff; border-color: var(--vermilion); }
 
-/* ==================== 建塔超寬橫向部署台 (#build-popover) ==================== */
+/* ==================== 建塔超寬橫向部署台 (#build-popover: KR 5 卡) ==================== */
 .build-bench {
   left: 50% !important;
   transform: translateX(-50%);
   bottom: 14px;
   top: auto !important;
-  width: min(94%, 1480px);
-  max-height: 72%;
+  width: min(95%, 1320px);
+  max-height: 74%;
   display: flex;
   flex-direction: column;
 }
@@ -993,22 +1204,23 @@ button, select {
 
 .build-bench-body {
   display: flex;
-  gap: 14px;
+  gap: 12px;
   align-items: stretch;
   min-height: 0;
   flex: 1;
 }
 
 .granary-build-card {
-  width: 210px;
+  position: relative;
+  width: clamp(185px, 16vw, 224px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 16px 12px;
-  border-radius: 13px;
+  gap: 7px;
+  padding: 16px 10px 14px;
+  border-radius: 14px;
   border: 3px solid #65a30d;
   background: linear-gradient(180deg, #ecfccb, #fef3c7);
   color: #2f4f0d;
@@ -1017,22 +1229,22 @@ button, select {
   transition: transform 0.14s, box-shadow 0.16s;
 }
 .granary-build-card:hover:not(:disabled) {
-  transform: translateY(-3px);
-  box-shadow: 0 8px 20px rgba(101, 163, 13, 0.38);
+  transform: translateY(-4px);
+  box-shadow: 0 10px 22px rgba(101, 163, 13, 0.42);
 }
 .granary-build-card:disabled { opacity: 0.5; cursor: not-allowed; }
-.gb-icon { font-size: 52px; line-height: 1; }
+.gb-icon { font-size: 50px; line-height: 1; }
 .gb-title { font-size: 20px; font-weight: 900; color: #1a2e05; }
 .gb-cost {
   font-size: 20px;
   font-weight: 900;
   color: #9a3412;
-  background: rgba(255, 255, 255, 0.72);
-  padding: 2px 12px;
+  background: rgba(255, 255, 255, 0.78);
+  padding: 2px 13px;
   border-radius: 999px;
   border: 1.5px solid #d97706;
 }
-.gb-desc { font-size: 15.5px; line-height: 1.45; color: #365314; }
+.gb-desc { font-size: 14.5px; line-height: 1.4; color: #365314; }
 
 .build-grid {
   flex: 1;
@@ -1042,6 +1254,13 @@ button, select {
   max-height: clamp(230px, 50vh, 450px);
   overflow-y: auto;
   padding: 2px 6px 4px 2px;
+}
+.build-grid.kr-base-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  overflow: visible;
+  padding: 2px;
+  max-height: none;
 }
 
 .build-item {
@@ -1065,6 +1284,66 @@ button, select {
 }
 .build-item:disabled { opacity: 0.52; cursor: not-allowed; }
 .build-item.deployed { opacity: 0.56; filter: grayscale(0.45); }
+.build-item.kr-base-card {
+  padding: 18px 12px 14px;
+  border-radius: 14px;
+  border: 3px solid var(--role-color, #8c6630);
+  background: linear-gradient(180deg, #fffdf7 0%, #f5e8ce 100%);
+  justify-content: center;
+  gap: 7px;
+  box-shadow: 0 6px 16px rgba(45, 32, 20, 0.14);
+}
+.build-item.kr-base-card:hover:not(:disabled) {
+  transform: translateY(-4px);
+  border-color: var(--vermilion);
+  box-shadow: 0 12px 24px rgba(168, 40, 28, 0.28);
+}
+.kr-hotkey {
+  position: absolute;
+  top: 8px;
+  left: 9px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  background: #2b1d12;
+  border: 1.5px solid #f59e0b;
+  color: #fde047;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 23px;
+  text-align: center;
+}
+.kr-base-icon {
+  font-size: 52px;
+  line-height: 1.05;
+  filter: drop-shadow(0 4px 6px rgba(28, 22, 18, 0.2));
+}
+.kr-base-tag {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 900;
+  background: #3d2c1e;
+  color: #fde68a;
+  border: 1.5px solid var(--role-color, #d4a03a);
+}
+.kr-base-desc {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #4a3520;
+  line-height: 1.38;
+}
+.build-item.kr-base-card .build-name { font-size: 21px; }
+.build-item.kr-base-card .build-cost {
+  font-size: 20px;
+  background: rgba(255, 255, 255, 0.8);
+  padding: 2px 14px;
+  border-radius: 999px;
+  border: 1.5px solid #d97706;
+  margin-top: 2px;
+}
 .build-item img { width: 126px; height: 126px; object-fit: contain; display: block; margin: 2px auto; }
 .build-name { font-size: 19px; font-weight: 900; color: var(--ink); line-height: 1.15; }
 .build-role-line { font-size: 14px; font-weight: 700; color: #7c5832; }
@@ -1125,6 +1404,8 @@ button, select {
 /* 武將指揮大面板（760px 寬） */
 .popover.tower-popover {
   width: min(760px, 92%);
+  max-height: calc(100% - 74px);
+  overflow-y: auto;
   left: 50% !important;
   transform: translateX(-50%);
 }
@@ -1158,6 +1439,30 @@ button, select {
   border: 2px solid rgba(140, 102, 48, 0.55);
   border-radius: 12px;
   display: block;
+}
+.tower-base-emblem {
+  width: 156px;
+  height: 156px;
+  border-radius: 14px;
+  border: 3px solid var(--role-color, #8c6630);
+  background: radial-gradient(circle at 50% 38%, #fffdf5 0%, #ead8b2 72%, #d8bf8c 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: inset 0 0 18px rgba(140, 102, 48, 0.22);
+}
+.tower-base-emblem .tbe-icon { font-size: 62px; line-height: 1; filter: drop-shadow(0 4px 6px rgba(28, 22, 18, 0.25)); }
+.tower-base-emblem .tbe-name { font-size: 18px; font-weight: 900; color: #2b1a0e; }
+.tower-base-emblem .tbe-lv {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: #fde68a;
+  background: #3d2c1e;
+  border: 1px solid var(--role-color, #d4a03a);
+  border-radius: 999px;
+  padding: 1px 10px;
 }
 .tower-tr-badge {
   display: block;
@@ -1209,7 +1514,21 @@ button, select {
   background: linear-gradient(90deg, #16a34a, #4ade80);
   transition: width 0.15s;
 }
-.tower-passive { font-size: 16px; color: #7c2d12; line-height: 1.4; font-weight: 700; }
+.autoskill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #7c2d12, #b45309);
+  border: 1.5px solid #fde047;
+  color: #fef9c3;
+  font-size: 14px;
+  font-weight: 900;
+  box-shadow: 0 2px 8px rgba(124, 45, 18, 0.26);
+}
+.tower-passive { font-size: 15.5px; color: #7c2d12; line-height: 1.4; font-weight: 700; }
 
 .tower-tactical-row {
   display: flex;
@@ -1226,7 +1545,116 @@ button, select {
 }
 .tower-upgrade-row .ink-btn { font-size: 18px; padding: 10px 14px; }
 
-/* Lv2 -> Lv3 雙覺醒分支大卡片 */
+/* Lv2 -> Lv3 晉升三國名將坐鎮卡片 */
+.tower-promo-wrap {
+  border-top: 2px dashed rgba(140, 102, 48, 0.5);
+  padding-top: 10px;
+}
+.promo-head {
+  font-size: 18px;
+  font-weight: 900;
+  color: #92400e;
+  margin-bottom: 8px;
+  text-align: center;
+}
+.promo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+  gap: 10px;
+  max-height: 238px;
+  overflow-y: auto;
+  padding: 2px 2px 6px;
+  margin-bottom: 8px;
+}
+.promo-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 9px 8px 8px;
+  border-radius: 13px;
+  border: 2.5px solid #b45309;
+  background: linear-gradient(180deg, #fffdf4, #fde68a 140%);
+  color: #2b1a0e;
+  cursor: pointer;
+  text-align: center;
+  transition: transform 0.13s, box-shadow 0.15s, border-color 0.15s;
+}
+.promo-card:hover:not(:disabled) {
+  transform: translateY(-3px);
+  border-color: var(--vermilion);
+  box-shadow: 0 8px 18px rgba(180, 83, 9, 0.34);
+}
+.promo-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  filter: grayscale(0.28);
+}
+.promo-fac {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  font-size: 13px;
+  font-weight: 900;
+  color: #fff;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.promo-card img {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  display: block;
+  margin: 4px auto 0;
+}
+.promo-name {
+  font-size: 18px;
+  font-weight: 900;
+  color: #2b1a0e;
+  line-height: 1.15;
+}
+.promo-skill {
+  font-size: 13px;
+  font-weight: 800;
+  color: #7c2d12;
+  background: rgba(254, 243, 199, 0.9);
+  border: 1px solid #d97706;
+  border-radius: 999px;
+  padding: 1px 8px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.promo-tactic {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #5c3a16;
+}
+.promo-cost {
+  margin-top: 3px;
+  align-self: stretch;
+  text-align: center;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #92400e, #78350f);
+  color: #fef9c3;
+  font-size: 15px;
+  font-weight: 900;
+}
+.promo-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 16px;
+  border-radius: 10px;
+  background: rgba(45, 32, 20, 0.08);
+  color: #7c2d12;
+  font-size: 15.5px;
+  font-weight: 800;
+}
+
+/* Lv3 -> Lv4 雙覺醒分支大卡片 */
 .tower-branch-wrap {
   border-top: 2px dashed rgba(140, 102, 48, 0.5);
   padding-top: 10px;
@@ -1492,6 +1920,48 @@ button, select {
   min-height: clamp(160px, 28vh, 380px);
   flex-shrink: 0;
 }
+.sc-art-stage.showcase-rig-wrap {
+  flex-direction: column;
+  gap: 8px;
+  min-height: auto;
+  padding: 10px 8px 12px;
+  border: 1.5px solid rgba(140, 102, 48, 0.32);
+}
+.showcase-rig-canvas {
+  width: clamp(196px, 27vh, 280px);
+  height: clamp(196px, 27vh, 280px);
+  display: block;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 62%, rgba(212, 160, 58, 0.24) 0%, rgba(45, 32, 20, 0.06) 64%, transparent 100%);
+}
+.rig-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+.rig-action-btn {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(140, 102, 48, 0.58);
+  background: rgba(255, 250, 240, 0.9);
+  color: #3d220b;
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.1s, background 0.14s, border-color 0.14s, color 0.14s;
+}
+.rig-action-btn:hover {
+  border-color: var(--vermilion);
+  transform: translateY(-1px);
+}
+.rig-action-btn.active {
+  background: linear-gradient(180deg, var(--vermilion-bright), var(--vermilion));
+  color: #fef3c7;
+  border-color: #fde047;
+  box-shadow: 0 3px 10px rgba(168, 40, 28, 0.34);
+}
 .sc-art-stage img {
   width: min(100%, clamp(155px, 26vh, 360px));
   height: clamp(155px, 26vh, 360px);
@@ -1559,11 +2029,18 @@ button, select {
 .sc-actions {
   width: 100%;
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: auto;
   padding-top: 6px;
 }
-.sc-actions .ink-btn { flex: 1; font-size: 18px; padding: 10px 14px; }
+.sc-actions .ink-btn { flex: 1; min-width: 145px; font-size: 16.5px; padding: 9px 12px; }
+.ink-btn.hero-active-btn {
+  background: linear-gradient(180deg, #ca8a04, #854d0e);
+  border-color: #fde047;
+  color: #fef9c3;
+  opacity: 0.96;
+}
 
 /* 右側大圖卡牌網格 */
 .large-grid {
@@ -1602,6 +2079,25 @@ button, select {
   border-color: var(--vermilion);
   background: #fff8ea;
   box-shadow: 0 0 0 3px rgba(168, 40, 28, 0.38), 0 8px 18px rgba(168, 40, 28, 0.24);
+}
+.gen-card.is-hero {
+  border-color: #d97706;
+  background: linear-gradient(180deg, #fffdf0, #fef3c7);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.58), 0 8px 20px rgba(217, 119, 6, 0.28);
+}
+.hero-crown-mark {
+  position: absolute;
+  top: 34px;
+  left: 7px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #b45309, #d97706);
+  color: #fef9c3;
+  border: 1.5px solid #fde047;
+  font-size: 13px;
+  font-weight: 900;
+  box-shadow: 0 2px 6px rgba(120, 53, 15, 0.45);
+  z-index: 2;
 }
 .gen-card.locked {
   opacity: 0.65;

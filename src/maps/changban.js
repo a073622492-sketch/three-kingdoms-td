@@ -41,4 +41,7 @@ export const changban = {
     { id: 's11', x: 0.782, y: 0.720, type: 'camp', label: '當陽橋東頭' },
     { id: 's12', x: 0.665, y: 0.822, type: 'wood', label: '營門守望台' },
   ],
+  interactables: [
+    { id: 'changban_drum', name: '斷橋戰鼓', icon: '🥁', x: 0.625, y: 0.615, cost: 0, cooldown: 22, radius: 145, effectType: 'bridge_roar', desc: '擂鼓震退當陽橋敵軍並破甲 35%' },
+  ],
 };

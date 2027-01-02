@@ -47,4 +47,8 @@ export const hulaoPass = {
     { id: 's12', x: 0.768, y: 0.278, type: 'camp', label: '帥帳北翼' },
     { id: 's13', x: 0.802, y: 0.455, type: 'camp', label: '帥帳南翼' },
   ],
+  interactables: [
+    { id: 'hulao_rock_n', name: '滾木礌石', icon: '🪨', x: 0.255, y: 0.305, cost: 0, cooldown: 20, radius: 105, effectType: 'rockslide', desc: '推落北崖巨石重創並暈眩敵軍' },
+    { id: 'hulao_rock_s', name: '滾木礌石', icon: '🪵', x: 0.345, y: 0.725, cost: 0, cooldown: 20, radius: 105, effectType: 'rockslide', desc: '推落南谷滾木重創並震退敵軍' },
+  ],
 };

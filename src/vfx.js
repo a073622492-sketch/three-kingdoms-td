@@ -16,6 +16,8 @@ export class VfxSystem {
     this.texts = [];
     this.calligraphies = [];
     this.streaks = []; // ambient drifting wind/ember streaks
+    this.moveMarkers = [];
+    this.pillars = [];
     this.screenFlash = null; // { color, alpha, life, maxLife }
     this.shake = 0;
   }
@@ -33,6 +35,8 @@ export class VfxSystem {
     this.texts.length = 0;
     this.calligraphies.length = 0;
     this.streaks.length = 0;
+    this.moveMarkers.length = 0;
+    this.pillars.length = 0;
     this.screenFlash = null;
     this.shake = 0;
   }
@@ -192,6 +196,23 @@ export class VfxSystem {
     this.spawnInkSplash(cx, cy, 1.5, 'rgba(28, 25, 23, 0.65)');
   }
 
+  // 主將移動令標記（玉金脈衝地環＋向心旗令箭頭，持續 0.75s）
+  spawnHeroMoveMarker(x, y, color = '#68d391') {
+    if (this.moveMarkers.length > 10) this.moveMarkers.shift();
+    this.moveMarkers.push({ x, y, color, life: 0.75, maxLife: 0.75 });
+    this.spawnParticles(x, y, 8, color, { speed: 68, upward: 28, size: 3.2, life: 0.42 });
+  }
+
+  // 升級／晉升金色衝天光柱＋ rising spark burst＋「升級！」書法大字
+  spawnLevelUpPillar(x, y, color = '#fde047') {
+    if (this.pillars.length > 12) this.pillars.shift();
+    this.pillars.push({ x, y, color, width: 52, height: 220, life: 0.95, maxLife: 0.95 });
+    this.spawnRing(x, y, 76, color, 0.56, 5);
+    this.spawnParticles(x, y - 10, 22, color, { speed: 120, upward: 170, size: 4.5, life: 0.72 });
+    this.spawnParticles(x, y - 24, 12, '#fffbeb', { speed: 85, upward: 210, size: 3.2, life: 0.62 });
+    this.spawnCalligraphy(x, y - 62, '升級！', '#fef08a', '#78350f', 30, 1.05);
+  }
+
   // 東南風火星流
   spawnEmberStreaks(count = 6, w = 1280, h = 720) {
     if (this.streaks.length > 75) return;
@@ -337,6 +358,16 @@ export class VfxSystem {
       c.life -= dt;
       if (c.life <= 0) this.calligraphies.splice(i, 1);
     }
+
+    for (let i = this.moveMarkers.length - 1; i >= 0; i--) {
+      this.moveMarkers[i].life -= dt;
+      if (this.moveMarkers[i].life <= 0) this.moveMarkers.splice(i, 1);
+    }
+
+    for (let i = this.pillars.length - 1; i >= 0; i--) {
+      this.pillars[i].life -= dt;
+      if (this.pillars[i].life <= 0) this.pillars.splice(i, 1);
+    }
   }
 
   drawZones(ctx, time) {
@@ -451,6 +482,67 @@ export class VfxSystem {
 
       ctx.restore();
     }
+
+    // Hero move markers (pulsing jade-gold ground ring + converging chevrons)
+    for (const m of this.moveMarkers) {
+      const p = 1 - Math.max(0, m.life / m.maxLife);
+      const a = p < 0.72 ? 1 : Math.max(0, (1 - p) / 0.28);
+      const rx = 28 - p * 12 + Math.sin(time * 18) * 2.5;
+      const ry = rx * 0.48;
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      ctx.globalAlpha = a * 0.92;
+
+      // Expanding outer ripple
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = Math.max(1.2, 2.8 * (1 - p));
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 14 + p * 34, (14 + p * 34) * 0.48, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Inner jade-gold ground ring
+      ctx.strokeStyle = m.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, Math.max(6, rx), Math.max(3, ry), 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 4 converging chevron arrows
+      ctx.strokeStyle = '#fef9c3';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const dist = 26 * (1 - p * 0.55) + 6;
+      for (let i = 0; i < 4; i++) {
+        ctx.save();
+        ctx.scale(1, 0.52);
+        ctx.rotate((i * Math.PI) / 2 + Math.PI / 4);
+        ctx.beginPath();
+        ctx.moveTo(dist + 6, -6);
+        ctx.lineTo(dist, 0);
+        ctx.lineTo(dist + 6, 6);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Small rallying pennant lifting cleanly on click
+      const flagRise = Math.min(1, p * 3.5) * 14;
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, -14 - flagRise);
+      ctx.stroke();
+      ctx.fillStyle = m.color;
+      ctx.beginPath();
+      ctx.moveTo(0, -14 - flagRise);
+      ctx.lineTo(12, -10 - flagRise + Math.sin(time * 20) * 2);
+      ctx.lineTo(0, -5 - flagRise);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.restore();
+    }
   }
 
   drawForeground(ctx) {
@@ -541,6 +633,48 @@ export class VfxSystem {
       ctx.moveTo(b.x1, b.y1);
       ctx.lineTo(b.x2, b.y2);
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // Golden level-up / promotion light pillars
+    for (const pl of this.pillars) {
+      const p = 1 - Math.max(0, pl.life / pl.maxLife);
+      const a = p < 0.25 ? p / 0.25 : Math.max(0, (1 - p) / 0.75);
+      const w = pl.width * (p < 0.2 ? 0.55 + (p / 0.2) * 0.55 : 1.1 - (p - 0.2) * 0.85);
+      const h = pl.height * (0.7 + Math.min(1, p * 2.2) * 0.45);
+      ctx.save();
+      ctx.translate(pl.x, pl.y);
+      ctx.globalAlpha = a * 0.88;
+
+      // Ground golden halo ellipse
+      const baseGrad = ctx.createRadialGradient(0, 0, 4, 0, 0, w * 1.15);
+      baseGrad.addColorStop(0, 'rgba(255, 251, 235, 0.85)');
+      baseGrad.addColorStop(0.55, pl.color);
+      baseGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+      ctx.fillStyle = baseGrad;
+      ctx.save();
+      ctx.scale(1, 0.42);
+      ctx.beginPath();
+      ctx.arc(0, 0, w * 1.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Soft vertical light column fading upward
+      const colGrad = ctx.createLinearGradient(0, 0, 0, -h);
+      colGrad.addColorStop(0, pl.color);
+      colGrad.addColorStop(0.45, 'rgba(254, 240, 138, 0.52)');
+      colGrad.addColorStop(1, 'rgba(254, 240, 138, 0)');
+      ctx.fillStyle = colGrad;
+      ctx.fillRect(-w * 0.5, -h, w, h);
+
+      // Bright white inner core beam
+      const coreGrad = ctx.createLinearGradient(0, 0, 0, -h * 0.9);
+      coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+      coreGrad.addColorStop(0.6, 'rgba(255, 251, 235, 0.42)');
+      coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = coreGrad;
+      ctx.fillRect(-w * 0.2, -h * 0.9, w * 0.4, h * 0.9);
+
       ctx.restore();
     }
 

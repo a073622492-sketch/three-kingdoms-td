@@ -1,11 +1,15 @@
-// 核心 60fps 戰術塔防遊戲引擎 v2.0（固定邏輯座標 1280×720，自適應縮放渲染）
-import { FACTIONS, ROLES, GENERAL_MAP } from './data/generals.js';
+// 核心 60fps 戰術塔防遊戲引擎 v3.0（Kingdom Rush 四階塔防 × 3人親兵小隊 × 親征主將 × 2D骨骼關節動畫）
+import { DEFAULT_SQUAD, FACTIONS, ROLES, GENERAL_MAP } from './data/generals.js';
+import { BASE_TOWERS, BASE_TOWER_ORDER, getPromotionCost, getAwakeningCost, resolveAutoSkillSpec } from './data/towers.js';
 import { ENEMIES } from './data/enemies.js';
 import { NAMED_BONDS, COMBO_SKILLS, computeActiveBonds } from './data/bonds.js';
 import { DECREES, TREASURES, TAIXUE_NODES, CAMPAIGN_REWARD_GENERALS, TRIALS, computeMetaModifiers } from './data/meta.js';
 import { buildWavesForDifficulty, generateEndlessWave } from './maps/index.js';
+import { rigSystem } from './rig.js';
 import { VfxSystem } from './vfx.js';
 import { audio } from './audio.js';
+
+export { BASE_TOWERS, BASE_TOWER_ORDER, getPromotionCost, getAwakeningCost };
 
 export const BASE_W = 1280;
 export const BASE_H = 720;
@@ -23,6 +27,19 @@ export const TARGET_MODE_LABELS = {
 };
 
 const MAX_CHAIN_DEPTH = 2;
+
+const SQUAD_OFFSETS = [
+  { dx: 0, dy: 6 },
+  { dx: -24, dy: -11 },
+  { dx: 24, dy: -11 },
+  { dx: 0, dy: -26 },
+];
+
+const MILITIA_OFFSETS = [
+  { dx: 0, dy: 8 },
+  { dx: -22, dy: -10 },
+  { dx: 22, dy: -10 },
+];
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -89,14 +106,19 @@ export class GameEngine {
 
     this.spawnQueue = [];
     this.enemies = [];
+    this.dyingEnemies = [];
     this.towers = [];
     this.granaries = [];
     this.summons = [];
+    this.militia = [];
+    this.interactables = [];
     this.projectiles = [];
+    this.hero = null;
 
     this.selectedSlotId = null;
     this.hoveredSlotId = null;
-    this.aimingStratagem = null; // 'fire' | 'bagua' | null
+    this.aimingStratagem = null; // 'reinforce' | 'fire' | 'bagua' | null
+    this.aimingHeroMove = false;
     this.rallyingSlotId = null;
     this.pointerX = BASE_W / 2;
     this.pointerY = BASE_H / 2;
@@ -114,14 +136,17 @@ export class GameEngine {
     this.bossesDefeated = new Set();
 
     this.stratagems = {
-      fire:  { id: 'fire',  name: '火攻計', cd: 0, maxCd: 18, radius: 135 },
-      bagua: { id: 'bagua', name: '八卦陣', cd: 0, maxCd: 22, radius: 150 },
-      rally: { id: 'rally', name: '鼓舞戰意', cd: 0, maxCd: 24, radius: 0 },
+      reinforce: { id: 'reinforce', name: '召集義兵', cd: 0, maxCd: 12, radius: 56 },
+      fire:      { id: 'fire',      name: '火攻計',   cd: 0, maxCd: 18, radius: 135 },
+      bagua:     { id: 'bagua',     name: '八卦陣',   cd: 0, maxCd: 22, radius: 150 },
+      rally:     { id: 'rally',     name: '鼓舞戰意', cd: 0, maxCd: 24, radius: 0 },
     };
 
     this.bonds = { badges: [], dmgMult: 1, rateMult: 1, rageMult: 1 };
     this.enemyUid = 1;
     this.summonUid = 1;
+    this.soldierUid = 1;
+    this.militiaUid = 1;
     this._hudTick = 0;
     this.bindPointerEvents();
   }
@@ -207,13 +232,23 @@ export class GameEngine {
 
     this.spawnQueue = [];
     this.enemies = [];
+    this.dyingEnemies = [];
     this.towers = [];
     this.granaries = [];
     this.summons = [];
+    this.militia = [];
+    this.interactables = (map.interactables || []).map((it) => ({
+      ...it,
+      px: it.x <= 1.5 ? it.x * BASE_W : it.x,
+      py: it.y <= 1.5 ? it.y * BASE_H : it.y,
+      cd: 0,
+      maxCd: it.cooldown || 20,
+    }));
     this.projectiles = [];
     this.selectedSlotId = null;
     this.hoveredSlotId = null;
     this.aimingStratagem = null;
+    this.aimingHeroMove = false;
     this.rallyingSlotId = null;
     this.rallyTimer = 0;
     this.hitstopTimer = 0;
@@ -234,11 +269,13 @@ export class GameEngine {
     this.vfx.clear();
 
     const cdMult = this.metaMods.stratagemCdMult || 1;
+    this.stratagems.reinforce.maxCd = Math.max(6, Math.round(12 * cdMult));
     this.stratagems.fire.maxCd = Math.round(18 * cdMult);
     this.stratagems.bagua.maxCd = Math.round(22 * cdMult);
     this.stratagems.rally.maxCd = Math.round(24 * cdMult);
     for (const k of Object.keys(this.stratagems)) this.stratagems[k].cd = 0;
 
+    this.hero = this.createFieldHero();
     this.initGimmickState();
     this.recomputeBonds();
 
@@ -342,20 +379,15 @@ export class GameEngine {
 
     // Update stratagem maxCd cleanly
     const baseCdMult = (this.metaMods.stratagemCdMult || 1) * clamp(1 + m.stratagemCdDelta, 0.4, 1.2);
+    this.stratagems.reinforce.maxCd = Math.max(6, Math.round(12 * baseCdMult));
     this.stratagems.fire.maxCd = Math.max(8, Math.round(18 * baseCdMult));
     this.stratagems.bagua.maxCd = Math.max(10, Math.round(22 * baseCdMult));
     this.stratagems.rally.maxCd = Math.max(11, Math.round(24 * baseCdMult));
 
-    // Refresh vanguard maxHp / blockCap
+    // Refresh vanguard squads & stats
     for (const t of this.towers) {
-      if (t.gen.role === 'vanguard') {
-        const st = this.getEffectiveStats(t);
-        const delta = st.maxHp - t.maxHp;
-        t.maxHp = st.maxHp;
-        if (delta > 0 && t.respawnTimer <= 0) t.hp += delta;
-        t.hp = Math.min(t.maxHp, t.hp);
-        t.blockCap = st.blockCap;
-        t.armor = st.armor;
+      if (t.role === 'vanguard') {
+        this.syncBarracksSquad(t, { healGain: true });
       }
     }
   }
@@ -403,7 +435,9 @@ export class GameEngine {
     }
     if (eff.rageInstant || eff.rageBonusInstant) {
       const r = eff.rageInstant || eff.rageBonusInstant;
-      for (const t of this.towers) t.rage = Math.min(t.gen.maxRage, t.rage + r);
+      for (const t of this.towers) {
+        if (t.gen) t.rage = Math.min(t.gen.maxRage, t.rage + r);
+      }
     }
     if (eff.resetStratagems) {
       for (const s of Object.values(this.stratagems)) s.cd = 0;
@@ -422,7 +456,7 @@ export class GameEngine {
   }
 
   recomputeBonds() {
-    const active = this.towers.map((t) => t.gen);
+    const active = this.towers.filter((t) => t.gen).map((t) => t.gen);
     this.bonds = computeActiveBonds(active);
     const deployedIds = new Set(active.map((g) => g.id));
 
@@ -472,7 +506,7 @@ export class GameEngine {
   }
 
   triggerComboSkill(combo) {
-    const memberTowers = this.towers.filter((t) => combo.members.includes(t.gen.id));
+    const memberTowers = this.towers.filter((t) => t.gen && combo.members.includes(t.gen.id));
     if (memberTowers.length === 0) return;
 
     const avgDmg =
@@ -503,6 +537,8 @@ export class GameEngine {
     for (const t of memberTowers) {
       t.anim = 1;
       t.ultGlow = 1;
+      t.ultAnim = 0.85;
+      if (t.role === 'vanguard' && t.soldiers?.[0]) t.soldiers[0].ultAnim = 0.85;
       this.vfx.spawnRing(t.x, t.y, 92, combo.color, 0.55, 6);
       this.vfx.spawnBeam(t.x, t.y - 20, cx, cy, combo.color, 10, 0.48);
     }
@@ -554,12 +590,21 @@ export class GameEngine {
     } else if (vtype === 'peach_rally' || vtype.includes('rally') || vtype.includes('oath') || vtype.includes('heal')) {
       this.rallyTimer = Math.max(this.rallyTimer, 5.5);
       for (const t of this.towers) {
-        t.rage = Math.min(t.gen.maxRage, t.rage + 26);
-        if (t.gen.role === 'vanguard' && t.respawnTimer <= 0) {
-          t.hp = Math.min(t.maxHp, t.hp + Math.round(t.maxHp * 0.4));
-          t.shield = Math.max(t.shield || 0, Math.round(t.maxHp * 0.3));
+        if (t.gen) t.rage = Math.min(t.gen.maxRage, t.rage + 26);
+        if (t.role === 'vanguard') {
+          for (const s of t.soldiers || []) {
+            if (s.respawnTimer <= 0 && s.hp > 0) {
+              s.hp = Math.min(s.maxHp, s.hp + Math.round(s.maxHp * 0.4));
+              s.shield = Math.max(s.shield || 0, Math.round(s.maxHp * 0.3));
+            }
+          }
+          this.syncTowerSquadSummary(t);
         }
         this.vfx.spawnBeam(memberTowers[0].homeX, memberTowers[0].homeY - 20, t.x, t.y - 14, '#34d399', 5, 0.36);
+      }
+      if (this.hero && this.hero.respawnTimer <= 0) {
+        this.hero.hp = Math.min(this.hero.maxHp, this.hero.hp + Math.round(this.hero.maxHp * 0.4));
+        this.hero.shield = Math.max(this.hero.shield || 0, Math.round(this.hero.maxHp * 0.3));
       }
       this.vfx.spawnShockwave(cx, cy, 275, combo.color, 0.72, 11, true);
       this.damageArea(cx, cy, 260, burstDmg * 0.88, 'mag', { id: 'combo_rally', ultColor: combo.color }, { stun: 0.55 });
@@ -610,7 +655,7 @@ export class GameEngine {
     const bonus = Math.round(Math.max(15, this.waveCooldown * 6));
     this.gold += bonus;
     for (const t of this.towers) {
-      t.rage = Math.min(t.gen.maxRage, t.rage + 20);
+      if (t.gen) t.rage = Math.min(t.gen.maxRage, t.rage + 20);
     }
     for (const s of Object.values(this.stratagems)) {
       s.cd = Math.max(0, s.cd - 3);
@@ -685,15 +730,25 @@ export class GameEngine {
     this.vfx.spawnText(BASE_W / 2, 128, `第 ${clearedWave.wave} 波肅清！ ${parts.join('・')}`, '#fde047', 19, 1.55);
     audio.playCoin();
 
-    // Gently heal vanguards between waves
+    // Gently heal vanguard squads and field hero between waves
     const healPct = 0.28 + (this.decreeMod.waveHealPct || 0);
     for (const t of this.towers) {
-      if (t.gen.role === 'vanguard') {
-        if (t.respawnTimer > 0) {
-          t.respawnTimer = Math.max(0, t.respawnTimer - 4);
-        } else {
-          t.hp = Math.min(t.maxHp, t.hp + Math.round(t.maxHp * healPct));
+      if (t.role === 'vanguard') {
+        for (const s of t.soldiers || []) {
+          if (s.respawnTimer > 0) {
+            s.respawnTimer = Math.max(0, s.respawnTimer - 4);
+          } else {
+            s.hp = Math.min(s.maxHp, s.hp + Math.round(s.maxHp * healPct));
+          }
         }
+        this.syncTowerSquadSummary(t);
+      }
+    }
+    if (this.hero) {
+      if (this.hero.respawnTimer > 0) {
+        this.hero.respawnTimer = Math.max(0, this.hero.respawnTimer - 5);
+      } else {
+        this.hero.hp = Math.min(this.hero.maxHp, this.hero.hp + Math.round(this.hero.maxHp * healPct));
       }
     }
 
@@ -877,9 +932,75 @@ export class GameEngine {
     return true;
   }
 
-  // ==================== Towers ====================
+  // ==================== Towers (Kingdom Rush 4-Tier Scheme A) ====================
   isGeneralDeployed(generalId) {
-    return this.towers.some((t) => t.gen.id === generalId);
+    return (
+      this.towers.some((t) => t.gen?.id === generalId) ||
+      this.hero?.gen?.id === generalId
+    );
+  }
+
+  getPromotionCostFor(gen) {
+    return getPromotionCost(gen);
+  }
+
+  getPromotionCandidates(tower) {
+    if (!tower || !tower.role) return [];
+    const role = tower.role;
+    const isUnlocked = (g) => Boolean(
+      this.saveState?.sandboxAllUnlocked ||
+      !this.saveState?.unlockedGenerals ||
+      this.saveState.unlockedGenerals.includes(g.id)
+    );
+    const notUsed = (g) => !this.isGeneralDeployed(g.id);
+    const allowedFaction = (g) => (
+      !this.trial?.allowedFactions?.length ||
+      this.trial.allowedFactions.includes(g.faction)
+    );
+    const dedupe = (arr) => {
+      const seen = new Set();
+      const out = [];
+      for (const g of arr) {
+        if (g && !seen.has(g.id)) {
+          seen.add(g.id);
+          out.push(g);
+        }
+      }
+      return out;
+    };
+
+    const allGens = Object.values(GENERAL_MAP);
+    const squadIds = Array.isArray(this.saveState?.squad) && this.saveState.squad.length > 0
+      ? this.saveState.squad
+      : DEFAULT_SQUAD;
+
+    // 1. Unlocked generals from player's active squad matching role & trial
+    let pool = dedupe(
+      squadIds
+        .map((id) => GENERAL_MAP[id])
+        .filter((g) => g && g.role === role && isUnlocked(g) && notUsed(g) && allowedFaction(g))
+    );
+    // 2. Any unlocked general matching role & trial
+    if (pool.length === 0) {
+      pool = allGens.filter((g) => g.role === role && isUnlocked(g) && notUsed(g) && allowedFaction(g));
+    }
+    // 3. Fallback to DEFAULT_SQUAD matching role & trial (relax unlocked)
+    if (pool.length === 0) {
+      pool = dedupe(
+        DEFAULT_SQUAD
+          .map((id) => GENERAL_MAP[id])
+          .filter((g) => g && g.role === role && notUsed(g) && allowedFaction(g))
+      );
+    }
+    // 4. Fallback to any general matching role & trial (relax unlocked)
+    if (pool.length === 0) {
+      pool = allGens.filter((g) => g.role === role && notUsed(g) && allowedFaction(g));
+    }
+    // 5. Extreme anti-deadlock fallback: relax trial faction filter
+    if (pool.length === 0) {
+      pool = allGens.filter((g) => g.role === role && notUsed(g));
+    }
+    return pool.slice(0, 4);
   }
 
   getTowerAtSlot(slotId) {
@@ -908,145 +1029,362 @@ export class GameEngine {
     return { x: best.x, y: best.y };
   }
 
-  buildTower(slotId, generalId) {
+  syncBarracksSquad(tower, opts = {}) {
+    if (!tower || tower.role !== 'vanguard') return;
+    const st = this.getEffectiveStats(tower);
+    const desiredCount = 3;
+    if (!Array.isArray(tower.soldiers)) tower.soldiers = [];
+
+    const baseRespawn = tower.gen
+      ? (tower.gen.respawnSec || 8)
+      : (tower.baseDef?.levels?.[tower.level]?.respawnSec || 6.5);
+    const respMult = (this.metaMods.vanguardRespawnMult || 1) * (this.decreeMod.respawnMult || 1);
+
+    for (let i = 0; i < desiredCount; i++) {
+      const off = SQUAD_OFFSETS[i] || { dx: 0, dy: 0 };
+      const isPromoted = Boolean(tower.gen && tower.level >= 3);
+      const isGenLead = isPromoted && i === 0;
+      const kind = isPromoted ? 'retinue' : 'barracks';
+      const maxHp = isPromoted
+        ? (isGenLead ? st.maxHp : Math.max(120, Math.round(st.maxHp * 0.42)))
+        : st.maxHp;
+      const dmg = isPromoted
+        ? (isGenLead ? st.dmg : Math.max(10, Math.round(st.dmg * 0.36)))
+        : st.dmg;
+      const armor = isPromoted
+        ? (isGenLead ? st.armor : Math.min(0.65, st.armor * 0.9))
+        : st.armor;
+      const rate = isPromoted
+        ? (isGenLead ? st.rate : Math.max(0.8, st.rate * 0.95))
+        : st.rate;
+      const blockCap = isPromoted
+        ? (isGenLead ? Math.max(1, st.blockCap - 2) : 1)
+        : 1;
+      const respawnTotal = Math.max(2, (isGenLead ? baseRespawn : Math.min(baseRespawn, 5.8)) * respMult);
+
+      let s = tower.soldiers[i];
+      if (!s) {
+        const fx = clamp(tower.rallyX + off.dx, 24, BASE_W - 24);
+        const fy = clamp(tower.rallyY + off.dy, 40, BASE_H - 24);
+        s = {
+          uid: this.soldierUid++,
+          tower,
+          isGeneral: isGenLead,
+          kind,
+          offsetX: off.dx,
+          offsetY: off.dy,
+          x: opts.initial ? tower.homeX + off.dx * 0.2 : fx,
+          y: opts.initial ? tower.homeY + 6 : fy,
+          hp: maxHp,
+          maxHp,
+          shield: 0,
+          armor,
+          dmg,
+          rate,
+          blockCap,
+          cd: 0.1 + i * 0.08,
+          respawnTimer: 0,
+          respawnTotal,
+          blocking: [],
+          facing: -1,
+          state: opts.initial ? 'run' : 'idle',
+          attackAnim: 0,
+          hurtAnim: 0,
+          skillAnim: 0,
+          ultAnim: 0,
+          stunTimer: 0,
+          armorShred: 0,
+          shredTimer: 0,
+          lastHitTime: -10,
+          seed: Math.random() * Math.PI * 2,
+        };
+        tower.soldiers.push(s);
+        if (opts.initial) tower.doorOpen = 1.0;
+      } else {
+        const prevMax = s.maxHp;
+        s.isGeneral = isGenLead;
+        s.kind = kind;
+        s.offsetX = off.dx;
+        s.offsetY = off.dy;
+        s.maxHp = maxHp;
+        s.dmg = dmg;
+        s.armor = armor;
+        s.rate = rate;
+        s.blockCap = blockCap;
+        s.respawnTotal = respawnTotal;
+        if (opts.promoteGeneral && i === 0) {
+          s.respawnTimer = 0;
+          s.hp = maxHp;
+          s.shield = Math.max(s.shield || 0, Math.round(maxHp * 0.2));
+          s.state = 'idle';
+          s.x = clamp(tower.rallyX + off.dx, 24, BASE_W - 24);
+          s.y = clamp(tower.rallyY + off.dy, 40, BASE_H - 24);
+          this.vfx.spawnRing(s.x, s.y, 68, FACTIONS[tower.gen.faction].light, 0.5, 5);
+        } else if (opts.healFull) {
+          if (s.respawnTimer > 0) {
+            s.respawnTimer = 0;
+            s.x = tower.homeX;
+            s.y = tower.homeY + 6;
+            s.state = 'run';
+            tower.doorOpen = 1.0;
+          }
+          s.hp = maxHp;
+        } else if (opts.healGain && maxHp > prevMax && s.respawnTimer <= 0) {
+          s.hp = Math.min(maxHp, s.hp + (maxHp - prevMax));
+        } else {
+          s.hp = Math.min(maxHp, s.hp);
+        }
+      }
+    }
+
+    tower.blockCap = st.blockCap;
+    tower.armor = st.armor;
+    this.syncTowerSquadSummary(tower);
+  }
+
+  syncTowerSquadSummary(tower) {
+    if (!tower || tower.role !== 'vanguard') return;
+    const soldiers = tower.soldiers || [];
+    const alive = soldiers.filter((s) => s.respawnTimer <= 0 && s.hp > 0);
+    tower.aliveSoldiers = alive.length;
+    tower.blocking = soldiers.flatMap((s) => s.blocking || []);
+
+    if (tower.gen && tower.level >= 3 && soldiers[0]) {
+      const lead = soldiers[0];
+      tower.x = lead.x;
+      tower.y = lead.y;
+      tower.hp = Math.max(0, lead.hp);
+      tower.maxHp = lead.maxHp;
+      tower.shield = lead.shield || 0;
+      tower.respawnTimer = lead.respawnTimer || 0;
+      tower.respawnTotal = lead.respawnTotal || 8;
+      tower.facing = lead.facing;
+    } else {
+      tower.hp = Math.max(0, alive.reduce((sum, s) => sum + s.hp, 0));
+      tower.maxHp = Math.max(1, soldiers.reduce((sum, s) => sum + s.maxHp, 0));
+      tower.shield = alive.reduce((sum, s) => sum + (s.shield || 0), 0);
+      tower.respawnTimer = alive.length === 0 && soldiers.length > 0
+        ? Math.min(...soldiers.map((s) => s.respawnTimer))
+        : 0;
+      tower.respawnTotal = soldiers[0]?.respawnTotal || 6.5;
+      if (alive.length > 0) {
+        tower.x = alive.reduce((sum, s) => sum + s.x, 0) / alive.length;
+        tower.y = alive.reduce((sum, s) => sum + s.y, 0) / alive.length;
+      } else {
+        tower.x = tower.rallyX;
+        tower.y = tower.rallyY;
+      }
+    }
+  }
+
+  buildBaseTower(slotId, baseRole) {
+    const baseDef = BASE_TOWERS[baseRole];
     const slot = this.map?.slots.find((s) => s.id === slotId);
-    const gen = GENERAL_MAP[generalId];
-    if (!slot || !gen || this.getTowerAtSlot(slotId) || this.getGranaryAtSlot(slotId)) return false;
+    if (!slot || !baseDef || this.getTowerAtSlot(slotId) || this.getGranaryAtSlot(slotId)) return false;
 
-    if (this.isGeneralDeployed(generalId)) {
-      this.vfx.spawnText(slot.x * BASE_W, slot.y * BASE_H - 36, `${gen.name} 已在陣中`, '#fca5a5', 16, 0.95);
-      return false;
-    }
-
-    if (this.trial?.allowedFactions?.length && !this.trial.allowedFactions.includes(gen.faction)) {
-      this.vfx.spawnText(slot.x * BASE_W, slot.y * BASE_H - 36, '史實試煉禁止此陣營', '#fca5a5', 16, 1.0);
-      return false;
-    }
-
-    if (this.gold < gen.cost) {
+    if (this.gold < baseDef.buildCost) {
       this.vfx.spawnText(slot.x * BASE_W, slot.y * BASE_H - 36, '軍餉不足', '#fca5a5', 16, 0.9);
       return false;
     }
 
-    this.gold -= gen.cost;
-    this.getImage(gen.img);
-
+    this.gold -= baseDef.buildCost;
     const homeX = slot.x * BASE_W;
     const homeY = slot.y * BASE_H;
-    const isVanguard = gen.role === 'vanguard';
-    const rallyPt = isVanguard ? this.computeNearestRoadPoint(homeX, homeY, gen.range * 0.98) : { x: homeX, y: homeY };
+    const isVanguard = baseRole === 'vanguard';
+    const lv1 = baseDef.levels[1];
+    const rallyPt = isVanguard
+      ? this.computeNearestRoadPoint(homeX, homeY, (lv1.range || 135) * 0.98)
+      : { x: homeX, y: homeY };
 
     const tower = {
       slotId,
       slotType: slot.type || 'ground',
-      homeX,
-      homeY,
-      x: rallyPt.x,
-      y: rallyPt.y,
-      rallyX: rallyPt.x,
-      rallyY: rallyPt.y,
-      gen,
+      role: baseRole,
+      baseDef,
+      gen: null,
       level: 1,
       branchId: null,
       branch: null,
-      invested: gen.cost,
+      invested: baseDef.buildCost,
+      homeX,
+      homeY,
+      x: isVanguard ? rallyPt.x : homeX,
+      y: isVanguard ? rallyPt.y : homeY,
+      rallyX: rallyPt.x,
+      rallyY: rallyPt.y,
       cd: 0.12,
-      rage: 20,
+      rage: 0,
       facing: -1,
       anim: 0,
       animDirX: -1,
       animDirY: 0,
+      attackAnim: 0,
+      skillAnim: 0,
+      ultAnim: 0,
+      hurtAnim: 0,
       ultGlow: 0,
+      doorOpen: isVanguard ? 1.0 : 0,
       kills: 0,
       killStacks: 0,
       bobSeed: Math.random() * Math.PI * 2,
       targetMode: 'first',
-      // Vanguard vitality
-      hp: gen.hp || 760,
-      maxHp: gen.hp || 760,
+      // Auto skill (unlocked on Lv.3 promotion)
+      autoSkill: null,
+      autoSkillTimer: 0,
+      // Vanguard vitality & squad
+      soldiers: [],
+      aliveSoldiers: isVanguard ? 3 : 0,
+      hp: lv1.hp || 230,
+      maxHp: lv1.hp || 230,
       shield: 0,
-      blockCap: gen.blockCap || 2,
-      armor: gen.armor || 0.2,
+      blockCap: lv1.blockCap || 3,
+      armor: lv1.armor || 0.22,
       respawnTimer: 0,
-      respawnTotal: (gen.respawnSec || 8) * (this.metaMods.vanguardRespawnMult || 1),
+      respawnTotal: (lv1.respawnSec || 6.5) * (this.metaMods.vanguardRespawnMult || 1),
       stunTimer: 0,
       shredTimer: 0,
       armorShred: 0,
       lastHitTime: -10,
       blocking: [],
       // Traits & boss seals
-      summonTimer: gen.trait?.type === 'summon' ? Math.min(4.0, (gen.trait.interval || 9) * 0.5) : 0,
-      healAllyTimer: gen.trait?.type === 'healer_ally' ? 1.5 : 0,
+      summonTimer: 0,
+      healAllyTimer: 0,
       sealedClicks: 0,
       sealedTimer: 0,
-      sealType: null, // 'rock' | 'fog'
+      sealType: null,
     };
 
-    const st = this.getEffectiveStats(tower);
     if (isVanguard) {
-      tower.maxHp = st.maxHp;
-      tower.hp = st.maxHp;
-      tower.blockCap = st.blockCap;
-      tower.armor = st.armor;
+      this.syncBarracksSquad(tower, { initial: true });
     }
 
     this.towers.push(tower);
-    this.recomputeBonds();
-    this.vfx.spawnRing(tower.x, tower.y, 68, FACTIONS[gen.faction].light, 0.45, 5);
-    this.vfx.spawnParticles(tower.x, tower.y, 16, FACTIONS[gen.faction].light, { speed: 120, size: 4, life: 0.5 });
+    this.vfx.spawnRing(homeX, homeY, 68, baseDef.color || '#fde047', 0.45, 5);
+    this.vfx.spawnParticles(homeX, homeY, 16, baseDef.color || '#fde047', { speed: 120, size: 4, life: 0.5 });
+    this.vfx.spawnText(homeX, homeY - 46, `${baseDef.name} 落成！`, '#fef08a', 16, 1.0);
     audio.playBuild();
     this.emitHud();
     return true;
   }
 
-  getUpgradeCost(tower) {
-    if (!tower || tower.level >= 3) return null;
-    return Math.round(tower.gen.cost * (tower.level === 1 ? 0.85 : 1.35));
+  buildTower(slotId, roleOrGenId) {
+    if (BASE_TOWERS[roleOrGenId]) {
+      return this.buildBaseTower(slotId, roleOrGenId);
+    }
+    return false;
   }
 
-  upgradeTower(slotId, branchId = null) {
-    const tower = this.getTowerAtSlot(slotId);
-    if (!tower || tower.level >= 3) return false;
-
-    // Lv2 -> Lv3 strictly requires branch 'A' or 'B'!
-    let chosenBranch = null;
+  getUpgradeCost(tower) {
+    if (!tower || tower.level >= 4) return null;
+    if (tower.level === 1) return tower.baseDef?.lv2Cost || 95;
     if (tower.level === 2) {
-      if (branchId !== 'A' && branchId !== 'B') return false;
-      chosenBranch = tower.gen.branches?.find((b) => b.id === branchId) || { id: branchId, name: `覺醒${branchId}`, mods: {} };
+      const cands = this.getPromotionCandidates(tower);
+      if (cands.length > 0) return Math.min(...cands.map((c) => getPromotionCost(c)));
+      return 140;
+    }
+    if (tower.level === 3) return getAwakeningCost(tower.gen);
+    return null;
+  }
+
+  upgradeTower(slotId, choiceId = null) {
+    const tower = this.getTowerAtSlot(slotId);
+    if (!tower || tower.level >= 4) return false;
+
+    if (tower.level === 1) {
+      const cost = tower.baseDef?.lv2Cost || 95;
+      if (this.gold < cost) {
+        this.vfx.spawnText(tower.homeX, tower.homeY - 42, '軍餉不足', '#fca5a5', 16, 0.9);
+        return false;
+      }
+      this.gold -= cost;
+      tower.invested += cost;
+      tower.level = 2;
+      if (tower.role === 'vanguard') {
+        this.syncBarracksSquad(tower, { healFull: true });
+      }
+      this.vfx.spawnRing(tower.homeX, tower.homeY, 82, '#fde047', 0.5, 6);
+      this.vfx.spawnText(tower.homeX, tower.homeY - 54, `${tower.baseDef.name} Lv.2`, '#fef08a', 17, 1.0);
+      this.vfx.spawnParticles(tower.homeX, tower.homeY, 22, '#fde047', { speed: 145, size: 4.5, life: 0.5 });
+      audio.playUpgrade();
+      this.emitHud();
+      return true;
     }
 
-    const cost = this.getUpgradeCost(tower);
-    if (this.gold < cost) {
-      this.vfx.spawnText(tower.x, tower.y - 42, '軍餉不足', '#fca5a5', 16, 0.9);
-      return false;
-    }
-    this.gold -= cost;
-    tower.invested += cost;
-    tower.level++;
+    if (tower.level === 2) {
+      const gen = choiceId ? GENERAL_MAP[choiceId] : null;
+      if (!gen || gen.role !== tower.role) return false;
+      if (this.isGeneralDeployed(gen.id)) {
+        this.vfx.spawnText(tower.homeX, tower.homeY - 42, `${gen.name} 已在陣中`, '#fca5a5', 16, 0.95);
+        return false;
+      }
+      if (this.trial?.allowedFactions?.length && !this.trial.allowedFactions.includes(gen.faction)) {
+        const eligibleFallback = this.getPromotionCandidates(tower).some((c) => c.id === gen.id);
+        if (!eligibleFallback) {
+          this.vfx.spawnText(tower.homeX, tower.homeY - 42, '史實試煉禁止此陣營', '#fca5a5', 16, 1.0);
+          return false;
+        }
+      }
+      const cost = getPromotionCost(gen);
+      if (this.gold < cost) {
+        this.vfx.spawnText(tower.homeX, tower.homeY - 42, '軍餉不足', '#fca5a5', 16, 0.9);
+        return false;
+      }
 
-    if (tower.level === 3 && chosenBranch) {
+      this.gold -= cost;
+      tower.invested += cost;
+      tower.gen = gen;
+      tower.level = 3;
+      tower.autoSkill = resolveAutoSkillSpec(gen);
+      tower.autoSkillTimer = 3.5;
+      tower.rage = 25;
+      tower.summonTimer = gen.trait?.type === 'summon' ? Math.min(4.0, (gen.trait.interval || 9) * 0.5) : 0;
+      tower.healAllyTimer = gen.trait?.type === 'healer_ally' ? 1.5 : 0;
+      this.getImage(gen.img);
+
+      if (tower.role === 'vanguard') {
+        this.syncBarracksSquad(tower, { healFull: true, promoteGeneral: true });
+      }
+
+      const fColor = FACTIONS[gen.faction]?.light || '#fde047';
+      this.vfx.spawnLevelUpPillar(tower.homeX, tower.homeY, fColor);
+      this.vfx.spawnShockwave(tower.homeX, tower.homeY, 118, fColor, 0.62, 8, true);
+      this.vfx.spawnCalligraphy(tower.homeX, tower.homeY - 76, `${gen.name} 親臨坐鎮！`, '#fef08a', '#7c2d12', 26, 1.35);
+      this.vfx.spawnParticles(tower.homeX, tower.homeY, 26, fColor, { speed: 165, size: 5, life: 0.58 });
+      this.recomputeBonds();
+      audio.playUpgrade();
+      this.emitHud();
+      return true;
+    }
+
+    if (tower.level === 3) {
+      if (!tower.gen || (choiceId !== 'A' && choiceId !== 'B')) return false;
+      const chosenBranch = tower.gen.branches?.find((b) => b.id === choiceId) || { id: choiceId, name: `覺醒${choiceId}`, mods: {} };
+      const cost = getAwakeningCost(tower.gen);
+      if (this.gold < cost) {
+        this.vfx.spawnText(tower.homeX, tower.homeY - 42, '軍餉不足', '#fca5a5', 16, 0.9);
+        return false;
+      }
+
+      this.gold -= cost;
+      tower.invested += cost;
       tower.branchId = chosenBranch.id;
       tower.branch = chosenBranch;
-      this.vfx.spawnShockwave(tower.x, tower.y, 118, '#fde047', 0.62, 8, true);
-      this.vfx.spawnCalligraphy(tower.x, tower.y - 58, `覺醒・${chosenBranch.name}`, '#fef08a', '#7c2d12', 24, 1.2);
-    } else {
-      this.vfx.spawnRing(tower.x, tower.y, 82, '#fde047', 0.5, 6);
-      this.vfx.spawnText(tower.x, tower.y - 54, `${tower.gen.name} Lv.${tower.level}`, '#fef08a', 17, 1.0);
+      tower.level = 4;
+
+      if (tower.role === 'vanguard') {
+        this.syncBarracksSquad(tower, { healFull: true });
+      }
+
+      this.vfx.spawnShockwave(tower.homeX, tower.homeY, 132, '#fde047', 0.68, 9, true);
+      this.vfx.spawnLevelUpPillar(tower.homeX, tower.homeY, '#fde047');
+      this.vfx.spawnCalligraphy(tower.homeX, tower.homeY - 76, `神將覺醒・${chosenBranch.name}`, '#fef08a', '#7c2d12', 26, 1.3);
+      this.vfx.spawnParticles(tower.homeX, tower.homeY, 28, '#fde047', { speed: 175, size: 5.2, life: 0.6 });
+      audio.playUpgrade();
+      this.emitHud();
+      return true;
     }
 
-    if (tower.gen.role === 'vanguard') {
-      const st = this.getEffectiveStats(tower);
-      const gain = Math.max(0, st.maxHp - tower.maxHp);
-      tower.maxHp = st.maxHp;
-      if (tower.respawnTimer <= 0) tower.hp = Math.min(tower.maxHp, tower.hp + gain + Math.round(st.maxHp * 0.25));
-      tower.blockCap = st.blockCap;
-      tower.armor = st.armor;
-    }
-
-    this.vfx.spawnParticles(tower.x, tower.y, 24, '#fde047', { speed: 155, size: 5, life: 0.55 });
-    audio.playUpgrade();
-    this.emitHud();
-    return true;
+    return false;
   }
 
   sellTower(slotId) {
@@ -1054,6 +1392,9 @@ export class GameEngine {
     if (idx === -1) return false;
     const tower = this.towers[idx];
     this.releaseAllBlocked(tower);
+    for (const s of tower.soldiers || []) {
+      this.releaseAllBlocked(s);
+    }
     const refund = Math.round(tower.invested * 0.75);
     this.gold += refund;
     if (this.rallyingSlotId === slotId) this.rallyingSlotId = null;
@@ -1087,8 +1428,9 @@ export class GameEngine {
 
   startRallyPlacement(slotId) {
     const tower = this.getTowerAtSlot(slotId);
-    if (!tower || tower.gen.role !== 'vanguard') return false;
+    if (!tower || tower.role !== 'vanguard') return false;
     this.aimingStratagem = null;
+    this.aimingHeroMove = false;
     this.rallyingSlotId = slotId;
     audio.playUiClick();
     this.emitHud();
@@ -1103,7 +1445,7 @@ export class GameEngine {
 
   setRallyPoint(slotId, x, y) {
     const tower = this.getTowerAtSlot(slotId);
-    if (!tower || tower.gen.role !== 'vanguard') return false;
+    if (!tower || tower.role !== 'vanguard') return false;
     const st = this.getEffectiveStats(tower);
     const maxR = st.range * 1.05;
     const dx = x - tower.homeX;
@@ -1113,13 +1455,16 @@ export class GameEngine {
     const ry = d > maxR ? tower.homeY + (dy / d) * maxR : y;
 
     tower.rallyX = clamp(rx, 24, BASE_W - 24);
-    tower.rallyY = clamp(ry, 24, BASE_H - 24);
+    tower.rallyY = clamp(ry, 40, BASE_H - 24);
     this.releaseAllBlocked(tower);
-    if (tower.respawnTimer <= 0 && this.paused) {
-      // Snap cleanly visually so player sees new anchor immediately in pause
-      tower.x = tower.rallyX;
-      tower.y = tower.rallyY;
+    for (const s of tower.soldiers || []) {
+      this.releaseAllBlocked(s);
+      if (s.respawnTimer <= 0 && this.paused) {
+        s.x = clamp(tower.rallyX + (s.offsetX || 0), 24, BASE_W - 24);
+        s.y = clamp(tower.rallyY + (s.offsetY || 0), 40, BASE_H - 24);
+      }
     }
+    this.syncTowerSquadSummary(tower);
 
     this.rallyingSlotId = null;
     this.vfx.spawnRing(tower.rallyX, tower.rallyY, 44, '#fde047', 0.45, 4);
@@ -1164,27 +1509,96 @@ export class GameEngine {
   }
 
   getEffectiveStats(tower) {
-    const g = tower.gen;
-    const lvlDmg = tower.level === 1 ? 1 : tower.level === 2 ? 1.48 : 2.15;
-    const lvlRate = tower.level === 1 ? 1 : tower.level === 2 ? 1.12 : 1.25;
-    const lvlRange = tower.level === 1 ? 1 : tower.level === 2 ? 1.08 : 1.18;
-    const lvlHp = tower.level === 1 ? 1 : tower.level === 2 ? 1.42 : 1.95;
-
-    const br = tower.branch?.mods || {};
-    const tr = this.getEquippedTreasure(g.id)?.stats || {};
     const dm = this.decreeMod;
     const mm = this.metaMods;
+    const role = tower.role || tower.gen?.role || 'vanguard';
+    const antiAir = role === 'archer' || role === 'strategist';
 
-    // Aura bonus from nearby support generals
+    // Aura bonus from nearby promoted support generals
     let auraBonus = 0;
     for (const other of this.towers) {
-      if (other !== tower && other.sealedClicks <= 0 && other.gen.buffAura > 0) {
+      if (other !== tower && other.sealedClicks <= 0 && other.gen?.buffAura > 0) {
         const d = Math.hypot(other.homeX - tower.homeX, other.homeY - tower.homeY);
         if (d <= other.gen.range * 1.18) {
           auraBonus += other.gen.buffAura * (1 + (other.level - 1) * 0.2);
         }
       }
     }
+
+    // Map gimmick: high_wall
+    const onHighWall = this.map?.gimmick?.id === 'high_wall' && tower.slotType === 'wall';
+    const wallRangeMult = onHighWall ? 1.22 : 1;
+    const wallCritBonus = onHighWall ? 0.10 : 0;
+
+    // Map gimmick: dangyang_bridge
+    const onBridge =
+      role === 'vanguard' &&
+      (this.isPointInBridgeZone(tower.rallyX, tower.rallyY) || this.isPointInBridgeZone(tower.homeX, tower.homeY));
+
+    const rallyMult = this.rallyTimer > 0 ? 1.38 : 1;
+    const roleDmgMult = role === 'strategist' ? (mm.strategistDmgMult || 1) : 1;
+    const roleCritBonus = role === 'archer' ? (mm.archerCritBonus || 0) : 0;
+
+    // Lv.1 / Lv.2 base tower (no general assigned yet)
+    if (!tower.gen) {
+      const baseDef = tower.baseDef || BASE_TOWERS[role] || BASE_TOWERS.vanguard;
+      const lv = baseDef.levels[tower.level] || baseDef.levels[1];
+      const dmgType = lv.dmgType || ROLES[role]?.dmgType || 'phys';
+      const typeDmgBonus = dmgType === 'mag' ? dm.magDmgMult : dm.physDmgMult;
+
+      const dmg =
+        lv.dmg *
+        roleDmgMult *
+        (mm.dmgMult || 1) *
+        (1 + Math.min(auraBonus, 0.65) + dm.dmgMult + typeDmgBonus);
+
+      const rate = lv.rate * (mm.rateMult || 1) * (1 + dm.rateMult) * rallyMult;
+      const range = lv.range * wallRangeMult * (1 + dm.rangeMult);
+      const aoe = ((lv.aoe || 0) + (dm.aoeBonus || 0)) * (role === 'siege' ? (mm.siegeAoeMult || 1) : 1);
+      const critChance = clamp(0.05 + roleCritBonus + wallCritBonus + dm.critChance, 0, 0.95);
+      const critMult = 1.65 + dm.critMult;
+      const armorShred = clamp((lv.armorShred || 0) + dm.armorShredBonus, 0, 0.78);
+      const maxHp = Math.round((lv.hp || 230) * (mm.vanguardHpMult || 1) * (1 + dm.vanguardHpMult));
+      const blockCap = (lv.blockCap || 3) + (dm.vanguardBlockBonus || 0) + (onBridge ? 2 : 0);
+      const armor = clamp((lv.armor || 0.22) + dm.vanguardArmorBonus - (tower.armorShred || 0), 0, 0.7);
+
+      return {
+        dmg,
+        rate,
+        range,
+        aoe,
+        dmgType,
+        antiAir,
+        antiCav: lv.antiCav || 0,
+        slow: lv.slow || 0,
+        multi: lv.multi || 1,
+        critChance,
+        critMult,
+        armorShred,
+        maxHp,
+        blockCap,
+        armor,
+        dmgTakenMult: onBridge ? 0.70 : 1.0,
+        rageGainMult: 1,
+        onHighWall,
+        onBridge,
+        loneWolfActive: false,
+        treasure: {},
+        treasureGoldBonus: 0,
+        treasureSlowBonus: 0,
+        treasureBurnMult: 1,
+      };
+    }
+
+    // Lv.3 / Lv.4 promoted & awakened general tower
+    const g = tower.gen;
+    const lvlDmg = tower.level === 3 ? 1.85 : 2.55;
+    const lvlRate = tower.level === 3 ? 1.15 : 1.28;
+    const lvlRange = tower.level === 3 ? 1.10 : 1.20;
+    const lvlHp = tower.level === 3 ? 1.55 : 2.15;
+
+    const br = tower.branch?.mods || {};
+    const tr = this.getEquippedTreasure(g.id)?.stats || {};
 
     // Trait: lone_wolf (e.g. 呂布)
     let loneDmgMult = 1;
@@ -1202,22 +1616,7 @@ export class GameEngine {
       }
     }
 
-    // Execute kill stacks
     const stackPct = g.trait?.killStack ? (g.trait.stackPct || 0.04) * (tower.killStacks || 0) : 0;
-
-    // Map gimmick: high_wall
-    const onHighWall = this.map?.gimmick?.id === 'high_wall' && tower.slotType === 'wall';
-    const wallRangeMult = onHighWall ? 1.22 : 1;
-    const wallCritBonus = onHighWall ? 0.10 : 0;
-
-    // Map gimmick: dangyang_bridge
-    const onBridge =
-      g.role === 'vanguard' &&
-      (this.isPointInBridgeZone(tower.rallyX, tower.rallyY) || this.isPointInBridgeZone(tower.homeX, tower.homeY));
-
-    const rallyMult = this.rallyTimer > 0 ? 1.38 : 1;
-    const roleDmgMult = g.role === 'strategist' ? (mm.strategistDmgMult || 1) : 1;
-    const roleCritBonus = g.role === 'archer' ? (mm.archerCritBonus || 0) : 0;
     const typeDmgBonus = g.dmgType === 'mag' ? dm.magDmgMult : dm.physDmgMult;
 
     const dmg =
@@ -1281,14 +1680,14 @@ export class GameEngine {
     );
 
     const blockCap =
-      (g.blockCap || 2) +
+      (g.blockCap || 3) +
       (br.blockBonus || 0) +
       (tr.blockBonus || 0) +
       (dm.vanguardBlockBonus || 0) +
       (onBridge ? 2 : 0);
 
     const armor = clamp(
-      (g.armor || 0.2) + (tr.armor || 0) + dm.vanguardArmorBonus - (tower.armorShred || 0),
+      (g.armor || 0.22) + (tr.armor || 0) + dm.vanguardArmorBonus - (tower.armorShred || 0),
       0,
       0.7
     );
@@ -1306,6 +1705,11 @@ export class GameEngine {
       rate,
       range,
       aoe,
+      dmgType: g.dmgType,
+      antiAir,
+      antiCav: g.antiCav || 0,
+      slow: g.slow || 0,
+      multi: g.multi || 1,
       critChance,
       critMult,
       armorShred,
@@ -1324,100 +1728,643 @@ export class GameEngine {
     };
   }
 
-  // ==================== Ultimates ====================
-  triggerUltimate(slotId) {
-    const tower = this.getTowerAtSlot(slotId);
-    if (!tower || tower.sealedClicks > 0 || tower.rage < tower.gen.maxRage) return false;
-    const g = tower.gen;
-    const stats = this.getEffectiveStats(tower);
-    tower.rage = 0;
-    tower.ultGlow = 1.0;
-    tower.anim = 1.0;
-
-    const range = Math.max(stats.range * 1.25, g.ultRadius);
-    const target = this.findBestTarget(tower, range * 1.4);
-    const cx = target ? target.x : tower.x;
-    const cy = target ? target.y : tower.y;
-    const radius = g.ultRadius * (1 + (tower.level - 1) * 0.12);
-    const dmg = stats.dmg * g.ultPower;
-    const src = { ...g, _tower: tower, armorShred: Math.max(g.armorShred || 0, stats.armorShred) };
-
+  // ==================== Ultimates & Auto Skills ====================
+  executeUltimateEffect(cx, cy, g, dmg, radius, originX, originY, towerRef = null, towerStats = null) {
+    const src = { ...g, _tower: towerRef, armorShred: Math.max(g.armorShred || 0, towerStats?.armorShred || 0) };
     audio.playUltimate(g.id, g.ultType);
     this.vfx.addShake(g.ultType === 'barrage' || g.ultType === 'vortex' ? 12 : 8);
-    this.vfx.spawnShockwave(tower.x, tower.y, 125, g.ultColor, 0.55, 8, false);
-    this.vfx.spawnCalligraphy(tower.x, tower.y - 68, `【${g.ultName}】`, g.ultColor, '#1c1917', 23, 1.25);
+    this.vfx.spawnShockwave(originX, originY, 125, g.ultColor || '#fde047', 0.55, 8, false);
+    this.vfx.spawnCalligraphy(originX, originY - 68, `【${g.ultName}】`, g.ultColor || '#fde047', '#1c1917', 23, 1.25);
 
     if (g.ultType === 'rally') {
       this.rallyTimer = Math.max(this.rallyTimer, 5.5);
       for (const ally of this.towers) {
-        if (ally !== tower) ally.rage = Math.min(ally.gen.maxRage, ally.rage + 28);
-        if (ally.gen.role === 'vanguard' && ally.respawnTimer <= 0) {
-          ally.hp = Math.min(ally.maxHp, ally.hp + ally.maxHp * 0.25);
-          ally.shield = Math.max(ally.shield || 0, Math.round(ally.maxHp * 0.2));
+        if (ally !== towerRef && ally.gen) ally.rage = Math.min(ally.gen.maxRage, ally.rage + 28);
+        if (ally.role === 'vanguard') {
+          for (const s of ally.soldiers || []) {
+            if (s.respawnTimer <= 0 && s.hp > 0) {
+              s.hp = Math.min(s.maxHp, s.hp + Math.round(s.maxHp * 0.25));
+              s.shield = Math.max(s.shield || 0, Math.round(s.maxHp * 0.2));
+            }
+          }
+          this.syncTowerSquadSummary(ally);
         }
-        this.vfx.spawnRing(ally.x, ally.y, 65, g.ultColor, 0.5, 4);
+        this.vfx.spawnRing(ally.x, ally.y, 65, g.ultColor || '#fde047', 0.5, 4);
+      }
+      if (this.hero && this.hero.respawnTimer <= 0) {
+        this.hero.hp = Math.min(this.hero.maxHp, this.hero.hp + Math.round(this.hero.maxHp * 0.25));
+        this.hero.shield = Math.max(this.hero.shield || 0, Math.round(this.hero.maxHp * 0.2));
       }
       this.damageArea(cx, cy, radius, dmg * 0.72, 'mag', src);
-      this.vfx.spawnRing(cx, cy, radius, g.ultColor, 0.65, 6);
+      this.vfx.spawnRing(cx, cy, radius, g.ultColor || '#fde047', 0.65, 6);
     } else if (g.ultType === 'fire_wall') {
-      this.vfx.spawnZone('fire', cx, cy, radius * 0.85, 4.5, '#fb923c', stats.dmg * 0.95, 0.15);
+      this.vfx.spawnZone('fire', cx, cy, radius * 0.85, 4.5, '#fb923c', (towerStats?.dmg || dmg / 4) * 0.95, 0.15);
       this.vfx.spawnFirestorm(cx, cy, radius * 0.92);
-      this.damageArea(cx, cy, radius, dmg * 0.7, 'mag', { ...src, vfx: 'fire' }, { burn: 32, _towerStats: stats });
+      this.damageArea(cx, cy, radius, dmg * 0.7, 'mag', { ...src, vfx: 'fire' }, { burn: 32, _towerStats: towerStats || undefined });
     } else if (g.ultType === 'poison_cloud') {
-      this.vfx.spawnZone('poison', cx, cy, radius * 0.9, 5.0, '#4ade80', stats.dmg * 0.85, 0.42);
-      this.damageArea(cx, cy, radius, dmg * 0.6, 'mag', src, { poison: 30, slow: 0.45, _towerStats: stats });
+      this.vfx.spawnZone('poison', cx, cy, radius * 0.9, 5.0, '#4ade80', (towerStats?.dmg || dmg / 4) * 0.85, 0.42);
+      this.damageArea(cx, cy, radius, dmg * 0.6, 'mag', src, { poison: 30, slow: 0.45, _towerStats: towerStats || undefined });
       this.vfx.spawnParticles(cx, cy, 32, '#4ade80', { speed: 165, size: 7, life: 0.75 });
     } else if (g.ultType === 'storm') {
       this.vfx.spawnZone('bagua', cx, cy, radius * 0.78, 3.2, '#fde047', 0, 0.55);
       const hits = this.getEnemiesInRadius(cx, cy, radius);
       hits.slice(0, 8 + Math.round(this.decreeMod.lightningBounce || 0)).forEach((e) => {
-        this.vfx.spawnBolt(e.x + (Math.random() - 0.5) * 40, e.y - 240, e.x, e.y, g.ultColor, 5, 0.35);
+        this.vfx.spawnBolt(e.x + (Math.random() - 0.5) * 40, e.y - 240, e.x, e.y, g.ultColor || '#fde047', 5, 0.35);
         this.applyDamage(e, dmg, 'mag', src, { slow: 0.5, stun: 0.35 });
       });
       if (hits.length === 0) {
-        this.vfx.spawnBolt(cx, cy - 260, cx, cy, g.ultColor, 6, 0.38);
+        this.vfx.spawnBolt(cx, cy - 260, cx, cy, g.ultColor || '#fde047', 6, 0.38);
       }
-      this.vfx.spawnShockwave(cx, cy, radius, g.ultColor, 0.55, 7, true);
+      this.vfx.spawnShockwave(cx, cy, radius, g.ultColor || '#fde047', 0.55, 7, true);
     } else if (g.ultType === 'slash_wave') {
-      const ang = Math.atan2(cy - tower.y, cx - tower.x);
-      tower.facing = cx >= tower.x ? 1 : -1;
-      this.vfx.spawnSlash(tower.x, tower.y, ang, radius * 0.78, g.ultColor, 26, 0.4);
+      const ang = Math.atan2(cy - originY, cx - originX);
+      if (towerRef) towerRef.facing = cx >= originX ? 1 : -1;
+      this.vfx.spawnSlash(originX, originY, ang, radius * 0.78, g.ultColor || '#fde047', 26, 0.4);
       this.vfx.spawnSlash(cx, cy, ang, radius * 0.55, '#fef9c3', 16, 0.32);
       this.damageArea(cx, cy, radius, dmg, 'phys', src, { armorShred: 0.45, stun: 0.25 });
-      this.vfx.spawnParticles(cx, cy, 28, g.ultColor, { speed: 210, size: 6, life: 0.55 });
+      this.vfx.spawnParticles(cx, cy, 28, g.ultColor || '#fde047', { speed: 210, size: 6, life: 0.55 });
     } else if (g.ultType === 'arrow_rain') {
       for (let i = 0; i < 14; i++) {
         const rx = cx + (Math.random() - 0.5) * radius * 1.4;
         const ry = cy + (Math.random() - 0.5) * radius * 0.9;
-        this.vfx.spawnBolt(rx - 65, ry - 180, rx, ry, g.ultColor, 2.5, 0.28);
-        this.vfx.spawnParticles(rx, ry, 4, g.ultColor, { speed: 70, size: 3, life: 0.35 });
+        this.vfx.spawnBolt(rx - 65, ry - 180, rx, ry, g.ultColor || '#fde047', 2.5, 0.28);
+        this.vfx.spawnParticles(rx, ry, 4, g.ultColor || '#fde047', { speed: 70, size: 3, life: 0.35 });
       }
       this.damageArea(cx, cy, radius, dmg, 'phys', src, { armorShred: 0.3 });
     } else if (g.ultType === 'pierce') {
-      const ang = Math.atan2(cy - tower.y, cx - tower.x);
-      this.vfx.spawnBeam(tower.x, tower.y - 12, tower.x + Math.cos(ang) * radius * 1.8, tower.y + Math.sin(ang) * radius * 1.8, g.ultColor, 14, 0.38);
+      const ang = Math.atan2(cy - originY, cx - originX);
+      this.vfx.spawnBeam(originX, originY - 12, originX + Math.cos(ang) * radius * 1.8, originY + Math.sin(ang) * radius * 1.8, g.ultColor || '#fde047', 14, 0.38);
       this.vfx.spawnSlash(cx, cy, ang, 78, '#fef9c3', 16, 0.3);
       this.damageArea(cx, cy, radius, dmg * 1.05, 'phys', src, { armorShred: 0.5, stun: 0.25 });
-      this.vfx.spawnParticles(cx, cy, 26, g.ultColor, { speed: 220, size: 5, life: 0.55 });
+      this.vfx.spawnParticles(cx, cy, 26, g.ultColor || '#fde047', { speed: 220, size: 5, life: 0.55 });
     } else if (g.ultType === 'barrage') {
       for (let i = 0; i < 6; i++) {
         const rx = cx + (Math.random() - 0.5) * radius * 1.1;
         const ry = cy + (Math.random() - 0.5) * radius * 0.85;
-        this.vfx.spawnShockwave(rx, ry, 76, g.ultColor, 0.48, 6, false);
+        this.vfx.spawnShockwave(rx, ry, 76, g.ultColor || '#fb923c', 0.48, 6, false);
         this.vfx.spawnParticles(rx, ry, 10, '#fb923c', { speed: 150, upward: 45, size: 5, life: 0.55 });
       }
       this.damageArea(cx, cy, radius * 1.05, dmg, 'aoe', src, { stun: 0.42 });
     } else {
-      this.vfx.spawnShockwave(cx, cy, radius, g.ultColor, 0.58, 9, true);
-      this.vfx.spawnParticles(cx, cy, 30, g.ultColor, { speed: 190, size: 6, life: 0.6 });
-      this.damageArea(cx, cy, radius, dmg, g.dmgType, src, { slow: 0.55, armorShred: 0.4, stun: 0.35 });
+      this.vfx.spawnShockwave(cx, cy, radius, g.ultColor || '#fde047', 0.58, 9, true);
+      this.vfx.spawnParticles(cx, cy, 30, g.ultColor || '#fde047', { speed: 190, size: 6, life: 0.6 });
+      this.damageArea(cx, cy, radius, dmg, g.dmgType || 'mag', src, { slow: 0.55, armorShred: 0.4, stun: 0.35 });
+    }
+  }
+
+  triggerUltimate(slotId) {
+    const tower = this.getTowerAtSlot(slotId);
+    if (!tower || !tower.gen || tower.level < 3 || tower.sealedClicks > 0 || tower.rage < tower.gen.maxRage) {
+      return false;
+    }
+    const g = tower.gen;
+    const stats = this.getEffectiveStats(tower);
+    tower.rage = 0;
+    tower.ultGlow = 1.0;
+    tower.anim = 1.0;
+    tower.ultAnim = 0.85;
+    if (tower.role === 'vanguard' && tower.soldiers?.[0]) {
+      tower.soldiers[0].ultAnim = 0.85;
     }
 
+    const range = Math.max(stats.range * 1.25, g.ultRadius);
+    const target = this.findBestTarget(tower, range * 1.4, stats.antiAir);
+    const cx = target ? target.x : tower.x;
+    const cy = target ? target.y : tower.y;
+    const radius = g.ultRadius * (1 + (tower.level - 1) * 0.12);
+    const dmg = stats.dmg * g.ultPower;
+
+    this.executeUltimateEffect(cx, cy, g, dmg, radius, tower.x, tower.y, tower, stats);
     this.emitHud();
     return true;
   }
 
-  // ==================== Stratagems ====================
+  triggerAutoSkill(tower, target, stats) {
+    const spec = tower?.autoSkill;
+    const g = tower?.gen;
+    if (!spec || !g) return;
+
+    tower.autoSkillTimer = spec.cd;
+    tower.skillAnim = 0.65;
+    tower.anim = 0.85;
+    if (tower.role === 'vanguard' && tower.soldiers?.[0]) {
+      tower.soldiers[0].skillAnim = 0.65;
+    }
+
+    const color = g.ultColor || FACTIONS[g.faction]?.light || '#fde047';
+    const powerDmg = stats.dmg * (spec.powerMult || 2.1);
+    const tx = target ? target.x : tower.x;
+    const ty = target ? target.y : tower.y;
+    const originX = tower.role === 'vanguard' ? tower.x : tower.homeX;
+    const originY = tower.role === 'vanguard' ? tower.y : tower.homeY - 22;
+    const src = {
+      ...g,
+      _tower: tower,
+      id: `autoskill_${spec.id}`,
+      armorShred: Math.max(g.armorShred || 0, stats.armorShred),
+      hitAir: spec.kind === 'cluster_bomb' ? false : stats.antiAir,
+    };
+
+    this.vfx.spawnText(originX, originY - 52, `「${spec.name}」`, color, 17, 1.05);
+    this.vfx.spawnRing(originX, originY, 54, color, 0.42, 4);
+
+    switch (spec.kind) {
+      case 'sniper': {
+        if (!target) break;
+        this.vfx.spawnBeam(originX, originY, tx, ty, '#fef08a', 6, 0.28);
+        this.vfx.spawnArmorShatter(tx, ty, 6, '#e2e8f0');
+        const critDmg = powerDmg * Math.max(2.5, stats.critMult || 2.5);
+        this.applyDamage(target, critDmg, 'phys', { ...src, armorShred: 0.45 }, { armorShred: 0.45 });
+        this.vfx.spawnCalligraphy(tx, ty - 42, '狙殺！', '#fef08a', '#7f1d1d', 20, 0.8);
+        audio.playCrit?.();
+        break;
+      }
+      case 'cleave': {
+        const ang = Math.atan2(ty - originY, tx - originX);
+        this.vfx.spawnSlash(originX, originY, ang, 105, color, 20, 0.34);
+        this.vfx.spawnShockwave(originX, originY, 105, color, 0.42, 6, false);
+        this.damageArea(originX, originY, 108, powerDmg, 'phys', src, { armorShred: 0.3, hitAir: false });
+        break;
+      }
+      case 'shield_bash': {
+        this.vfx.spawnShockwave(originX, originY, 110, color, 0.48, 7, false);
+        const hits = this.getEnemiesInRadius(originX, originY, 112).filter((e) => !e.def.flying);
+        for (const e of hits) {
+          this.knockbackEnemy(e, 48);
+          this.applyDamage(e, powerDmg, 'phys', src, { stun: 0.9, armorShred: 0.3 });
+        }
+        if (tower.role === 'vanguard') {
+          for (const s of tower.soldiers || []) {
+            if (s.respawnTimer <= 0 && s.hp > 0) {
+              s.shield = Math.max(s.shield || 0, Math.round(s.maxHp * 0.25));
+            }
+          }
+          this.syncTowerSquadSummary(tower);
+        }
+        break;
+      }
+      case 'lightning_chain': {
+        if (!target) break;
+        const chain = [target];
+        for (const e of this.enemies) {
+          if (chain.length >= 4) break;
+          if (!e.dead && !e.charmTimer && !chain.includes(e) && Math.hypot(e.x - target.x, e.y - target.y) <= 165) {
+            chain.push(e);
+          }
+        }
+        let px = originX;
+        let py = originY;
+        chain.forEach((e, idx) => {
+          this.vfx.spawnBolt(px, py, e.x, e.y, color, idx === 0 ? 4.5 : 3, 0.28);
+          this.applyDamage(e, powerDmg * Math.pow(0.84, idx), 'mag', src, { slow: 0.35 });
+          px = e.x;
+          py = e.y;
+        });
+        break;
+      }
+      case 'fire_burst': {
+        this.vfx.spawnZone('fire', tx, ty, 75, 3.2, '#fb923c', stats.dmg * 0.72, 0.1);
+        this.vfx.spawnShockwave(tx, ty, 88, '#fb923c', 0.45, 7, false);
+        this.damageArea(tx, ty, 88, powerDmg, 'mag', { ...src, vfx: 'fire', burn: 28 }, { burn: 28 });
+        break;
+      }
+      case 'frost_nova': {
+        this.vfx.spawnZone('frost', tx, ty, 92, 3.0, '#7dd3fc', stats.dmg * 0.35, 0.55);
+        this.vfx.spawnRing(tx, ty, 96, '#bae6fd', 0.45, 6);
+        const hits = this.getEnemiesInRadius(tx, ty, 96);
+        for (const e of hits) {
+          if (!e.def.boss) e.freezeTimer = Math.max(e.freezeTimer, 1.4);
+          this.applyDamage(e, powerDmg, 'mag', src, { slow: 0.55 });
+        }
+        break;
+      }
+      case 'charm_wave': {
+        this.vfx.spawnRing(tx, ty, 92, '#f472b6', 0.48, 5);
+        const nonBoss = this.getEnemiesInRadius(tx, ty, 110).find((e) => !e.def.boss && !e.charmTimer);
+        if (nonBoss) {
+          nonBoss.charmTimer = Math.max(nonBoss.charmTimer, 2.8);
+          this.releaseAllBlockedEnemy(nonBoss);
+          this.vfx.spawnCalligraphy(nonBoss.x, nonBoss.y - 44, '惑！', '#f472b6', '#500724', 22, 0.85);
+        } else if (target) {
+          target.slowAmt = Math.max(target.slowAmt, 0.4);
+          target.slowTimer = Math.max(target.slowTimer, 2.4);
+        }
+        this.damageArea(tx, ty, 96, powerDmg * 0.85, 'mag', src);
+        break;
+      }
+      case 'heal_ward': {
+        this.vfx.spawnZone('heal', originX, originY, 130, 2.2, '#4ade80', 0, 0);
+        for (const ally of this.towers) {
+          if (ally.role !== 'vanguard') continue;
+          for (const s of ally.soldiers || []) {
+            if (s.respawnTimer <= 0 && s.hp > 0 && Math.hypot(s.x - originX, s.y - originY) <= stats.range * 1.45) {
+              s.hp = Math.min(s.maxHp, s.hp + Math.round(s.maxHp * 0.22));
+              s.shield = Math.max(s.shield || 0, Math.round(s.maxHp * 0.2));
+              this.vfx.spawnBeam(originX, originY, s.x, s.y - 12, '#4ade80', 4, 0.3);
+            }
+          }
+          this.syncTowerSquadSummary(ally);
+        }
+        if (this.hero && this.hero.respawnTimer <= 0) {
+          this.hero.hp = Math.min(this.hero.maxHp, this.hero.hp + Math.round(this.hero.maxHp * 0.22));
+          this.hero.shield = Math.max(this.hero.shield || 0, Math.round(this.hero.maxHp * 0.2));
+          this.vfx.spawnBeam(originX, originY, this.hero.x, this.hero.y - 16, '#4ade80', 5, 0.34);
+        }
+        if (target) this.damageArea(tx, ty, 78, powerDmg * 0.65, 'mag', src);
+        break;
+      }
+      case 'cluster_bomb': {
+        if (!target) break;
+        this.vfx.spawnShockwave(tx, ty, 78, '#fb923c', 0.45, 7, false);
+        this.damageArea(tx, ty, 78, powerDmg * 0.85, 'aoe', src, { hitAir: false, stun: 0.45 });
+        for (let k = 0; k < 4; k++) {
+          const ang = (Math.PI * 2 * k) / 4 + Math.random() * 0.4;
+          const bx = tx + Math.cos(ang) * 48;
+          const by = ty + Math.sin(ang) * 34;
+          this.vfx.spawnRing(bx, by, 54, '#f97316', 0.38, 4.5);
+          this.vfx.spawnParticles(bx, by, 8, '#fb923c', { speed: 120, upward: 30, size: 4, life: 0.42 });
+          this.damageArea(bx, by, 62, powerDmg * 0.45, 'aoe', src, { hitAir: false });
+        }
+        break;
+      }
+      case 'multi_shot': {
+        const targets = this.enemies
+          .filter((e) => !e.dead && !e.charmTimer && Math.hypot(e.x - originX, e.y - originY) <= stats.range * 1.15)
+          .sort((a, b) => (b.def.flying ? 1 : 0) - (a.def.flying ? 1 : 0) || b.progress - a.progress)
+          .slice(0, 4);
+        if (targets.length === 0 && target) targets.push(target);
+        for (const tg of targets) {
+          this.projectiles.push({
+            x: originX,
+            y: originY,
+            tx: tg.x,
+            ty: tg.y,
+            target: tg,
+            speed: 620,
+            dmg: powerDmg * 0.65,
+            dmgType: 'phys',
+            aoe: 0,
+            color,
+            style: 'arrow',
+            ang: Math.atan2(tg.y - originY, tg.x - originX),
+            source: src,
+            extra: { _towerStats: stats },
+          });
+        }
+        break;
+      }
+      case 'poison_mist': {
+        this.vfx.spawnZone('poison', tx, ty, 78, 3.8, '#4ade80', stats.dmg * 0.68, 0.38);
+        this.vfx.spawnParticles(tx, ty, 18, '#4ade80', { speed: 120, size: 5.5, life: 0.6 });
+        this.damageArea(tx, ty, 82, powerDmg * 0.85, 'mag', src, { poison: 28, slow: 0.38 });
+        break;
+      }
+      default:
+        this.damageArea(originX, originY, 96, powerDmg, g.dmgType || 'phys', src);
+    }
+  }
+
+  // ==================== Field Hero (親征主將) ====================
+  createFieldHero() {
+    const allowedF = this.trial?.allowedFactions?.length ? this.trial.allowedFactions : null;
+    const isAllowed = (g) => g && (!allowedF || allowedF.includes(g.faction));
+
+    let gen = this.saveState?.heroId ? GENERAL_MAP[this.saveState.heroId] : null;
+    if (!isAllowed(gen)) {
+      const squadIds = Array.isArray(this.saveState?.squad) ? this.saveState.squad : DEFAULT_SQUAD;
+      gen = squadIds.map((id) => GENERAL_MAP[id]).find((g) => isAllowed(g)) || null;
+    }
+    if (!isAllowed(gen)) {
+      gen = Object.values(GENERAL_MAP).find((g) => isAllowed(g)) || GENERAL_MAP.zhao_yun;
+    }
+    if (!gen) return null;
+
+    this.getImage(gen.img);
+
+    // Spawn at ~32% along map.paths[0]
+    let sx = BASE_W * 0.45;
+    let sy = BASE_H * 0.50;
+    const path = this.map?.paths?.[0];
+    if (Array.isArray(path) && path.length >= 2) {
+      let total = 0;
+      const lens = [];
+      for (let i = 0; i < path.length - 1; i++) {
+        const d = Math.hypot((path[i + 1][0] - path[i][0]) * BASE_W, (path[i + 1][1] - path[i][1]) * BASE_H);
+        lens.push(d);
+        total += d;
+      }
+      let targetDist = total * 0.32;
+      for (let i = 0; i < lens.length; i++) {
+        if (targetDist <= lens[i] || i === lens.length - 1) {
+          const t = lens[i] > 1e-4 ? clamp(targetDist / lens[i], 0, 1) : 0;
+          sx = (path[i][0] + (path[i + 1][0] - path[i][0]) * t) * BASE_W;
+          sy = (path[i][1] + (path[i + 1][1] - path[i][1]) * t) * BASE_H;
+          break;
+        }
+        targetDist -= lens[i];
+      }
+    }
+    sx = clamp(sx, 60, BASE_W - 60);
+    sy = clamp(sy, 80, BASE_H - 60);
+
+    const isVanguard = gen.role === 'vanguard';
+    const maxHp = isVanguard ? Math.max(760, gen.hp || 900) : 520;
+    return {
+      gen,
+      x: sx,
+      y: sy,
+      targetX: sx,
+      targetY: sy,
+      moving: false,
+      level: 1,
+      xp: 0,
+      nextXp: 100,
+      hp: maxHp,
+      maxHp,
+      shield: 0,
+      armor: isVanguard ? 0.34 : 0.18,
+      dmg: Math.round(gen.dmg * 1.12),
+      rate: gen.rate * 1.15,
+      range: isVanguard ? 76 : 210,
+      cd: 0,
+      skillCd: 0,
+      skillMaxCd: 10,
+      ultCd: 0,
+      ultMaxCd: 22,
+      respawnTimer: 0,
+      respawnTotal: 14,
+      blocking: [],
+      facing: -1,
+      animState: 'idle',
+      attackAnim: 0,
+      skillAnim: 0,
+      ultAnim: 0,
+      hurtAnim: 0,
+      lastHitTime: -10,
+      seed: 1.7,
+    };
+  }
+
+  startHeroMoveMode() {
+    if (!this.hero || this.hero.respawnTimer > 0) return false;
+    this.aimingHeroMove = true;
+    this.aimingStratagem = null;
+    this.rallyingSlotId = null;
+    audio.playUiClick();
+    this.emitHud();
+    return true;
+  }
+
+  cancelHeroMoveMode() {
+    if (!this.aimingHeroMove) return;
+    this.aimingHeroMove = false;
+    this.emitHud();
+  }
+
+  commandHeroMove(x, y) {
+    if (!this.hero) return false;
+    const cx = clamp(x, 36, BASE_W - 36);
+    const cy = clamp(y, 56, BASE_H - 36);
+    this.releaseAllBlocked(this.hero);
+    this.hero.moving = true;
+    this.hero.targetX = cx;
+    this.hero.targetY = cy;
+    this.aimingHeroMove = false;
+    this.vfx.spawnHeroMoveMarker(cx, cy, FACTIONS[this.hero.gen.faction]?.light || '#68d391');
+    audio.playUiClick();
+    this.emitHud();
+    return true;
+  }
+
+  gainHeroXp(amt) {
+    const h = this.hero;
+    if (!h || h.level >= 10 || amt <= 0) return;
+    h.xp += amt;
+    let leveled = false;
+    while (h.level < 10 && h.xp >= h.nextXp) {
+      h.xp -= h.nextXp;
+      h.level++;
+      h.nextXp = Math.round(h.nextXp * 1.28);
+      h.maxHp = Math.round(h.maxHp * 1.10);
+      h.dmg = Math.round(h.dmg * 1.09);
+      h.hp = Math.min(h.maxHp, h.hp + Math.round(h.maxHp * 0.45));
+      leveled = true;
+    }
+    if (leveled) {
+      this.vfx.spawnLevelUpPillar(h.x, h.y, '#fde047');
+      audio.playUpgrade();
+    }
+  }
+
+  damageHero(rawDmg) {
+    const h = this.hero;
+    if (!h || h.respawnTimer > 0) return;
+    h.lastHitTime = this.time;
+    h.hurtAnim = 0.25;
+    let dmg = Math.max(4, Math.round(rawDmg * (1 - h.armor)));
+    if (h.shield > 0) {
+      const ab = Math.min(h.shield, dmg);
+      h.shield -= ab;
+      dmg -= ab;
+    }
+    h.hp -= dmg;
+    this.vfx.spawnParticles(h.x, h.y - 12, 4, '#fca5a5', { speed: 75, size: 3, life: 0.3 });
+    if (h.hp <= 0) {
+      h.hp = 0;
+      h.shield = 0;
+      h.moving = false;
+      this.releaseAllBlocked(h);
+      h.respawnTimer = h.respawnTotal;
+      h.animState = 'die';
+      this.vfx.spawnCalligraphy(h.x, h.y - 44, '主將暫退', '#fca5a5', '#450a0a', 24, 1.1);
+      this.vfx.spawnInkSplash(h.x, h.y, 1.1, 'rgba(127, 29, 29, 0.5)');
+    }
+  }
+
+  triggerHeroSkill() {
+    const h = this.hero;
+    if (!h || h.respawnTimer > 0 || h.skillCd > 0) return false;
+    h.skillCd = h.skillMaxCd;
+    h.skillAnim = 0.65;
+    h.animState = 'skill';
+    const g = h.gen;
+    const color = g.ultColor || FACTIONS[g.faction]?.light || '#fde047';
+    const src = { ...g, id: `hero_skill_${g.id}`, antiAir: g.role !== 'vanguard' && g.role !== 'siege' };
+
+    this.vfx.spawnShockwave(h.x, h.y, 118, color, 0.5, 7, false);
+    this.vfx.spawnCalligraphy(h.x, h.y - 62, `${g.name}・無雙技！`, color, '#1c1917', 24, 1.05);
+    audio.playCrit?.();
+
+    if (g.role === 'vanguard') {
+      h.shield = Math.max(h.shield || 0, Math.round(h.maxHp * 0.25));
+      const hits = this.getEnemiesInRadius(h.x, h.y, 125).filter((e) => !e.def.flying);
+      for (const e of hits) {
+        this.knockbackEnemy(e, 45);
+        this.applyDamage(e, h.dmg * 2.6, 'phys', src, { stun: 0.8, armorShred: 0.35 });
+      }
+    } else if (g.role === 'archer') {
+      const targets = this.enemies
+        .filter((e) => !e.dead && !e.charmTimer && Math.hypot(e.x - h.x, e.y - h.y) <= h.range * 1.3)
+        .sort((a, b) => (b.def.flying ? 1 : 0) - (a.def.flying ? 1 : 0) || b.progress - a.progress)
+        .slice(0, 5);
+      for (const tg of targets) {
+        this.projectiles.push({
+          x: h.x,
+          y: h.y - 22,
+          tx: tg.x,
+          ty: tg.y,
+          target: tg,
+          speed: 620,
+          dmg: h.dmg * 1.85,
+          dmgType: 'phys',
+          aoe: 0,
+          color,
+          style: 'arrow',
+          ang: Math.atan2(tg.y - h.y, tg.x - h.x),
+          source: src,
+          extra: { armorShred: 0.3 },
+        });
+      }
+    } else if (g.role === 'strategist') {
+      this.vfx.spawnZone('frost', h.x, h.y, 145, 2.8, '#7dd3fc', h.dmg * 0.45, 0.55);
+      const hits = this.getEnemiesInRadius(h.x, h.y, 145);
+      for (const e of hits) {
+        this.vfx.spawnBolt(h.x, h.y - 22, e.x, e.y, color, 4, 0.28);
+        this.applyDamage(e, h.dmg * 2.4, 'mag', src, { slow: 0.55, stun: 0.7 });
+      }
+    } else {
+      this.vfx.spawnFirestorm(h.x, h.y, 128);
+      this.damageArea(h.x, h.y, 140, h.dmg * 2.8, 'aoe', src, { armorShred: 0.4, stun: 0.6, hitAir: false });
+    }
+
+    this.gainHeroXp(15);
+    this.emitHud();
+    return true;
+  }
+
+  triggerHeroUltimate() {
+    const h = this.hero;
+    if (!h || h.respawnTimer > 0 || h.ultCd > 0) return false;
+    h.ultCd = h.ultMaxCd;
+    h.ultAnim = 0.85;
+    h.animState = 'ult';
+    const g = h.gen;
+    const target = this.enemies
+      .filter((e) => !e.dead && !e.charmTimer && Math.hypot(e.x - h.x, e.y - h.y) <= 240)
+      .sort((a, b) => b.progress - a.progress)[0];
+    const cx = target ? target.x : h.x;
+    const cy = target ? target.y : h.y;
+    const dmg = h.dmg * Math.min(4.8, g.ultPower || 4.0);
+    const radius = g.ultRadius || 165;
+
+    this.executeUltimateEffect(cx, cy, g, dmg, radius, h.x, h.y, null, null);
+    this.gainHeroXp(25);
+    this.emitHud();
+    return true;
+  }
+
+  updateHero(dt) {
+    const h = this.hero;
+    if (!h) return;
+    if (h.attackAnim > 0) h.attackAnim = Math.max(0, h.attackAnim - dt);
+    if (h.skillAnim > 0) h.skillAnim = Math.max(0, h.skillAnim - dt);
+    if (h.ultAnim > 0) h.ultAnim = Math.max(0, h.ultAnim - dt);
+    if (h.hurtAnim > 0) h.hurtAnim = Math.max(0, h.hurtAnim - dt);
+    if (h.skillCd > 0) h.skillCd = Math.max(0, h.skillCd - dt);
+    if (h.ultCd > 0) h.ultCd = Math.max(0, h.ultCd - dt);
+    if (h.cd > 0) h.cd = Math.max(0, h.cd - dt);
+
+    if (h.respawnTimer > 0) {
+      h.respawnTimer = Math.max(0, h.respawnTimer - dt);
+      h.animState = 'die';
+      if (h.respawnTimer <= 0) {
+        h.x = h.targetX;
+        h.y = h.targetY;
+        h.hp = h.maxHp;
+        h.shield = 0;
+        h.animState = 'idle';
+        h.lastHitTime = -10;
+        this.vfx.spawnShockwave(h.x, h.y, 92, FACTIONS[h.gen.faction]?.light || '#fde047', 0.55, 6, false);
+        this.vfx.spawnCalligraphy(h.x, h.y - 54, '主將再臨！', '#fef08a', '#1c1917', 24, 1.0);
+        audio.playBuild();
+      }
+      return;
+    }
+
+    if (h.moving) {
+      const dx = h.targetX - h.x;
+      const dy = h.targetY - h.y;
+      const dist = Math.hypot(dx, dy);
+      const step = 235 * dt;
+      if (Math.abs(dx) > 0.5) h.facing = dx >= 0 ? 1 : -1;
+      if (dist <= step + 2) {
+        h.x = h.targetX;
+        h.y = h.targetY;
+        h.moving = false;
+      } else {
+        h.x += (dx / dist) * step;
+        h.y += (dy / dist) * step;
+        if (Math.random() < dt * 14) {
+          this.vfx.spawnParticles(h.x, h.y + 2, 1, '#d6d3d1', { speed: 24, size: 3.2, life: 0.28 });
+        }
+      }
+    } else if (h.blocking.length === 0 && (this.time - h.lastHitTime) >= 2.8 && h.hp < h.maxHp) {
+      h.hp = Math.min(h.maxHp, h.hp + h.maxHp * 0.045 * dt);
+    }
+
+    // Combat attack
+    if (h.cd <= 0 && !h.moving) {
+      const isVanguard = h.gen.role === 'vanguard';
+      let target = h.blocking.find((e) => !e.dead && !e.charmTimer) || null;
+      if (!target) {
+        const searchR = isVanguard ? 82 : h.range;
+        target = this.enemies
+          .filter((e) => !e.dead && !e.charmTimer && (!isVanguard || !e.def.flying) && Math.hypot(e.x - h.x, e.y - h.y) <= searchR)
+          .sort((a, b) => (b.def.flying && !isVanguard ? 0.5 : 0) - (a.def.flying && !isVanguard ? 0.5 : 0) || b.progress - a.progress)[0] || null;
+      }
+      if (target) {
+        h.cd = 1 / Math.max(0.25, h.rate);
+        h.facing = target.x >= h.x ? 1 : -1;
+        h.attackAnim = 0.45;
+        const color = h.gen.ultColor || FACTIONS[h.gen.faction]?.light || '#fde047';
+        const src = { ...h.gen, id: `hero_${h.gen.id}`, antiAir: !isVanguard };
+        if (isVanguard || Math.hypot(target.x - h.x, target.y - h.y) <= 78) {
+          this.vfx.spawnSlash(h.x, h.y, Math.atan2(target.y - h.y, target.x - h.x), 52, color, 11, 0.22);
+          this.applyDamage(target, h.dmg, 'phys', src);
+        } else {
+          this.projectiles.push({
+            x: h.x,
+            y: h.y - 22,
+            tx: target.x,
+            ty: target.y,
+            target,
+            speed: h.gen.role === 'archer' ? 580 : 470,
+            dmg: h.dmg,
+            dmgType: h.gen.role === 'strategist' ? 'mag' : 'phys',
+            aoe: h.gen.role === 'siege' ? 56 : 0,
+            color,
+            style: h.gen.role === 'archer' ? 'arrow' : h.gen.role === 'siege' ? 'cannon' : 'orb',
+            ang: Math.atan2(target.y - h.y, target.x - h.x),
+            source: src,
+            extra: { hitAir: true },
+          });
+        }
+        this.gainHeroXp(8);
+        audio.playAttack(h.gen.role, h.gen.vfx, h.gen.id);
+      } else {
+        h.cd = 0.08;
+      }
+    }
+
+    if (h.ultAnim > 0) h.animState = 'ult';
+    else if (h.skillAnim > 0) h.animState = 'skill';
+    else if (h.attackAnim > 0) h.animState = 'attack';
+    else if (h.hurtAnim > 0) h.animState = 'hurt';
+    else if (h.moving) h.animState = 'run';
+    else h.animState = 'idle';
+  }
+
+  // ==================== Stratagems & Reinforcements (義兵) ====================
   activateStratagem(id) {
     const s = this.stratagems[id];
     if (!s || s.cd > 0 || !this.running) return;
@@ -1427,16 +2374,25 @@ export class GameEngine {
       audio.playStratagem('rally');
       this.vfx.spawnCalligraphy(BASE_W / 2, 165, '鼓舞戰意！', '#fde047', '#7f1d1d', 30, 1.25);
       for (const t of this.towers) {
-        t.rage = Math.min(t.gen.maxRage, t.rage + 30);
-        if (t.gen.role === 'vanguard' && t.respawnTimer <= 0) {
-          t.shield = Math.max(t.shield || 0, Math.round(t.maxHp * 0.25));
+        if (t.gen) t.rage = Math.min(t.gen.maxRage, t.rage + 30);
+        if (t.role === 'vanguard') {
+          for (const sol of t.soldiers || []) {
+            if (sol.respawnTimer <= 0 && sol.hp > 0) {
+              sol.shield = Math.max(sol.shield || 0, Math.round(sol.maxHp * 0.25));
+            }
+          }
+          this.syncTowerSquadSummary(t);
         }
         this.vfx.spawnRing(t.x, t.y, 70, '#fde047', 0.5, 5);
+      }
+      if (this.hero && this.hero.respawnTimer <= 0) {
+        this.hero.shield = Math.max(this.hero.shield || 0, Math.round(this.hero.maxHp * 0.25));
       }
       this.emitHud();
       return;
     }
     this.rallyingSlotId = null;
+    this.aimingHeroMove = false;
     this.aimingStratagem = this.aimingStratagem === id ? null : id;
     this.emitHud();
   }
@@ -1447,7 +2403,48 @@ export class GameEngine {
     s.cd = s.maxCd;
     this.aimingStratagem = null;
     audio.playStratagem(id);
-    if (id === 'fire') {
+    if (id === 'reinforce') {
+      const roadPt = this.computeNearestRoadPoint(x, y, Infinity);
+      const distToRoad = Math.hypot(roadPt.x - x, roadPt.y - y);
+      const sx = clamp(distToRoad <= 48 ? roadPt.x : x, 36, BASE_W - 36);
+      const sy = clamp(distToRoad <= 48 ? roadPt.y : y, 56, BASE_H - 36);
+      const wIdx = Math.max(0, this.waveIndex);
+      const maxHp = Math.round(195 + wIdx * 32);
+      const dmg = Math.round(20 + wIdx * 3.5);
+      for (const off of MILITIA_OFFSETS) {
+        const mx = clamp(sx + off.dx, 28, BASE_W - 28);
+        const my = clamp(sy + off.dy, 48, BASE_H - 28);
+        this.militia.push({
+          uid: this.militiaUid++,
+          kind: 'militia',
+          x: mx,
+          y: my,
+          homeX: mx,
+          homeY: my,
+          hp: maxHp,
+          maxHp,
+          shield: 0,
+          armor: 0.14,
+          dmg,
+          rate: 0.95,
+          range: 150,
+          cd: 0.15,
+          lifeTimer: 18,
+          maxLife: 18,
+          blockCap: 1,
+          blocking: [],
+          facing: -1,
+          state: 'idle',
+          attackAnim: 0,
+          hurtAnim: 0,
+          lastHitTime: -10,
+          seed: Math.random() * Math.PI * 2,
+        });
+      }
+      this.vfx.spawnRing(sx, sy, 62, '#68d391', 0.48, 5);
+      this.vfx.spawnParticles(sx, sy, 18, '#d6d3d1', { speed: 120, upward: 25, size: 4, life: 0.45 });
+      this.vfx.spawnCalligraphy(sx, sy - 46, '義兵來援！', '#86efac', '#14532d', 26, 1.05);
+    } else if (id === 'fire') {
       this.vfx.addShake(11);
       this.vfx.spawnZone('fire', x, y, s.radius, 4.4, '#fb923c', 55 * (1 + Math.max(0, this.waveIndex) * 0.09), 0.1);
       this.vfx.spawnFirestorm(x, y, s.radius);
@@ -1466,6 +2463,163 @@ export class GameEngine {
       this.vfx.spawnCalligraphy(x, y - 42, '八卦陣！', '#fef08a', '#312e81', 28, 1.1);
     }
     this.emitHud();
+  }
+
+  damageMilitia(m, rawDmg) {
+    if (!m || m.hp <= 0 || m.lifeTimer <= 0) return;
+    m.lastHitTime = this.time;
+    m.hurtAnim = 0.22;
+    let dmg = Math.max(3, Math.round(rawDmg * (1 - (m.armor || 0.14))));
+    if (m.shield > 0) {
+      const ab = Math.min(m.shield, dmg);
+      m.shield -= ab;
+      dmg -= ab;
+    }
+    m.hp -= dmg;
+    this.vfx.spawnParticles(m.x, m.y - 8, 3, '#fca5a5', { speed: 60, size: 2.5, life: 0.24 });
+    if (m.hp <= 0) {
+      m.hp = 0;
+      this.releaseAllBlocked(m);
+    }
+  }
+
+  updateMilitia(dt) {
+    for (let i = this.militia.length - 1; i >= 0; i--) {
+      const m = this.militia[i];
+      m.lifeTimer -= dt;
+      if (m.attackAnim > 0) m.attackAnim = Math.max(0, m.attackAnim - dt);
+      if (m.hurtAnim > 0) m.hurtAnim = Math.max(0, m.hurtAnim - dt);
+      if (m.cd > 0) m.cd -= dt;
+
+      if (m.lifeTimer <= 0 || m.hp <= 0) {
+        this.releaseAllBlocked(m);
+        this.vfx.spawnParticles(m.x, m.y - 8, 6, '#d6d3d1', { speed: 65, size: 3, life: 0.35 });
+        this.militia.splice(i, 1);
+        continue;
+      }
+
+      if (m.cd <= 0) {
+        const blockedFoe = m.blocking.find((e) => !e.dead && !e.charmTimer);
+        if (blockedFoe) {
+          m.cd = 1 / m.rate;
+          m.facing = blockedFoe.x >= m.x ? 1 : -1;
+          m.attackAnim = 0.42;
+          this.vfx.spawnSlash(m.x, m.y, Math.atan2(blockedFoe.y - m.y, blockedFoe.x - m.x), 30, '#86efac', 6, 0.16);
+          this.applyDamage(blockedFoe, m.dmg, 'phys', { id: 'militia_spear' });
+        } else {
+          // Throw ranged javelin at nearest ground OR flying enemy!
+          const tg = this.enemies
+            .filter((e) => !e.dead && !e.charmTimer && Math.hypot(e.x - m.x, e.y - m.y) <= m.range)
+            .sort((a, b) => (b.def.flying ? 1 : 0) - (a.def.flying ? 1 : 0) || Math.hypot(a.x - m.x, a.y - m.y) - Math.hypot(b.x - m.x, b.y - m.y))[0];
+          if (tg) {
+            m.cd = 1 / m.rate;
+            m.facing = tg.x >= m.x ? 1 : -1;
+            m.attackAnim = 0.42;
+            this.projectiles.push({
+              x: m.x,
+              y: m.y - 18,
+              tx: tg.x,
+              ty: tg.y,
+              target: tg,
+              speed: 470,
+              dmg: m.dmg,
+              dmgType: 'phys',
+              aoe: 0,
+              color: '#fef08a',
+              style: 'javelin',
+              antiAir: true,
+              ang: Math.atan2(tg.y - m.y, tg.x - m.x),
+              source: { id: 'militia_javelin', antiAir: true },
+              extra: { hitAir: true },
+            });
+          } else {
+            m.cd = 0.1;
+          }
+        }
+      }
+
+      if (m.attackAnim > 0) m.state = 'attack';
+      else if (m.hurtAnim > 0) m.state = 'hurt';
+      else m.state = 'idle';
+    }
+  }
+
+  // ==================== Map Interactables ====================
+  findInteractableAt(x, y) {
+    for (const it of this.interactables) {
+      if (Math.hypot(x - it.px, y - it.py) <= 38) return it;
+    }
+    return null;
+  }
+
+  triggerInteractable(id) {
+    const it = this.interactables.find((x) => x.id === id);
+    if (!it || it.cd > 0) return false;
+    if ((it.cost || 0) > 0 && this.gold < it.cost) {
+      this.vfx.spawnText(it.px, it.py - 32, '軍餉不足', '#fca5a5', 16, 0.9);
+      return false;
+    }
+    if (it.cost > 0) this.gold -= it.cost;
+    it.cd = it.maxCd;
+
+    const wMult = Math.pow(1.1, Math.max(0, this.waveIndex));
+    const rad = it.radius || 120;
+
+    if (it.effectType === 'rockslide') {
+      const hits = this.getEnemiesInRadius(it.px, it.py, rad).filter((e) => !e.def.flying);
+      for (const e of hits) {
+        this.knockbackEnemy(e, 48);
+        e.stunTimer = Math.max(e.stunTimer, e.def.boss ? 0.65 : 1.6);
+        this.applyDamage(e, 160 * wMult, 'aoe', { id: 'int_rock', hitAir: false }, { hitAir: false });
+      }
+      this.vfx.spawnRockDebris(it.px, it.py, 18);
+      this.vfx.spawnShockwave(it.px, it.py, rad, '#d6d3d1', 0.56, 8, false);
+      this.vfx.addShake(11);
+      this.vfx.spawnCalligraphy(it.px, it.py - 44, '滾木礌石！', '#fef08a', '#44403c', 28, 1.1);
+      audio.playExecute?.();
+    } else if (it.effectType === 'bridge_roar') {
+      const hits = this.getEnemiesInRadius(it.px, it.py, rad);
+      for (const e of hits) {
+        this.knockbackEnemy(e, 85);
+        e.stunTimer = Math.max(e.stunTimer, e.def.boss ? 0.55 : 1.4);
+        this.applyDamage(e, 110 * wMult, 'phys', { id: 'int_roar', armorShred: 0.35 }, { armorShred: 0.35 });
+      }
+      this.vfx.spawnShockwave(it.px, it.py, rad, '#fde047', 0.65, 9, true);
+      this.vfx.addShake(12);
+      this.vfx.spawnCalligraphy(it.px, it.py - 46, '斷橋喝退！', '#fef08a', '#7c2d12', 30, 1.15);
+      audio.playNamedSfx?.('bridge_roar', 0.85);
+    } else if (it.effectType === 'fire_ship') {
+      this.vfx.spawnFirestorm(it.px, it.py, rad);
+      this.vfx.spawnZone('fire', it.px, it.py, rad, 4.8, '#fb923c', 55 * wMult, 0.15);
+      this.damageArea(it.px, it.py, rad, 185 * wMult, 'mag', { id: 'strat_fire', vfx: 'fire', burn: 32 }, { burn: 32 });
+      this.triggerChibiChainExplosion(it.px, it.py, 100 * wMult, 0);
+      this.vfx.addShake(12);
+      this.vfx.spawnCalligraphy(it.px, it.py - 46, '火船連環！', '#fdba74', '#7c2d12', 30, 1.15);
+      audio.playNamedSfx?.('fire_ships', 0.85);
+    } else if (it.effectType === 'star_lantern') {
+      if (this.gimmickState?.id === 'seven_star_altar') {
+        this.gimmickState.charge = (this.gimmickState.charge || 0) + 28;
+        if (this.gimmickState.charge >= 100) {
+          this.gimmickState.charge = 0;
+          this.gimmickState.strikes = (this.gimmickState.strikes || 0) + 1;
+          this.triggerSevenStarStrike(it.px, it.py);
+        }
+      }
+      const targets = [...this.enemies]
+        .filter((e) => !e.dead && !e.charmTimer)
+        .sort((a, b) => (b.def.flying ? 1 : 0) - (a.def.flying ? 1 : 0) || b.progress - a.progress)
+        .slice(0, 3);
+      for (const e of targets) {
+        this.vfx.spawnBolt(e.x, e.y - 260, e.x, e.y, '#fde047', 5.5, 0.36);
+        this.applyDamage(e, 145 * wMult, 'mag', { id: 'int_star', ultColor: '#fde047' }, { stun: 0.5 });
+      }
+      this.vfx.spawnRing(it.px, it.py, 90, '#fde047', 0.5, 5);
+      this.vfx.spawnCalligraphy(it.px, it.py - 46, '祈風七星！', '#fde047', '#312e81', 28, 1.1);
+      audio.playNamedSfx?.('star_lamp', 0.85);
+    }
+
+    this.emitHud();
+    return true;
   }
 
   // ==================== Map Gimmicks ====================
@@ -1511,7 +2665,7 @@ export class GameEngine {
     if (gid === 'dangyang_bridge') {
       let cnt = 0;
       for (const t of this.towers) {
-        if (t.gen.role === 'vanguard' && (this.isPointInBridgeZone(t.rallyX, t.rallyY) || this.isPointInBridgeZone(t.homeX, t.homeY))) {
+        if (t.role === 'vanguard' && (this.isPointInBridgeZone(t.rallyX, t.rallyY) || this.isPointInBridgeZone(t.homeX, t.homeY))) {
           cnt++;
         }
       }
@@ -1589,7 +2743,7 @@ export class GameEngine {
       s.cd = Math.max(0, s.cd - 4);
     }
     for (const t of this.towers) {
-      t.rage = Math.min(t.gen.maxRage, t.rage + 20);
+      if (t.gen) t.rage = Math.min(t.gen.maxRage, t.rage + 20);
     }
   }
 
@@ -1611,15 +2765,16 @@ export class GameEngine {
     return this.enemies.filter((e) => !e.dead && Math.hypot(e.x - x, e.y - y) <= r);
   }
 
-  findBestTarget(tower, range) {
+  findBestTarget(tower, range, allowAir = true) {
     const mode = tower.targetMode || 'first';
     let best = null;
     let bestScore = -Infinity;
-    const tx = tower.gen.role === 'vanguard' ? tower.x : tower.homeX;
-    const ty = tower.gen.role === 'vanguard' ? tower.y : tower.homeY;
+    const tx = tower.role === 'vanguard' ? tower.x : tower.homeX;
+    const ty = tower.role === 'vanguard' ? tower.y : tower.homeY;
 
     for (const e of this.enemies) {
       if (e.dead || e.charmTimer > 0) continue;
+      if (!allowAir && e.def.flying) continue;
       if (Math.hypot(e.x - tx, e.y - ty) > range) continue;
 
       let score = e.progress;
@@ -1637,6 +2792,34 @@ export class GameEngine {
       }
     }
     return best;
+  }
+
+  advanceEnemyAlongPath(enemy, distance) {
+    if (!enemy || !this.map?.paths?.[enemy.pathIdx]) return { x: enemy?.x || 0, y: enemy?.y || 0, seg: enemy?.seg || 0 };
+    const path = this.map.paths[enemy.pathIdx];
+    let x = enemy.x;
+    let y = enemy.y;
+    let seg = enemy.seg;
+    let remaining = distance;
+    while (remaining > 0 && seg + 1 < path.length) {
+      const nextPt = path[seg + 1];
+      const tx = nextPt[0] * BASE_W;
+      const ty = nextPt[1] * BASE_H;
+      const dx = tx - x;
+      const dy = ty - y;
+      const d = Math.hypot(dx, dy);
+      if (d <= remaining) {
+        x = tx;
+        y = ty;
+        remaining -= d;
+        seg++;
+      } else {
+        x += (dx / d) * remaining;
+        y += (dy / d) * remaining;
+        remaining = 0;
+      }
+    }
+    return { x, y, seg };
   }
 
   knockbackEnemy(enemy, distance) {
@@ -1671,7 +2854,9 @@ export class GameEngine {
   }
 
   damageArea(x, y, r, rawDmg, dmgType, source = {}, extra = {}) {
+    const blockAir = extra.hitAir === false || source.hitAir === false;
     for (const e of this.getEnemiesInRadius(x, y, r)) {
+      if (blockAir && e.def.flying) continue;
       this.applyDamage(e, rawDmg, dmgType, source, extra);
     }
   }
@@ -1859,14 +3044,36 @@ export class GameEngine {
     const def = enemy.def;
     this.releaseAllBlockedEnemy(enemy);
 
-    const trGold = killerTower ? (this.getEquippedTreasure(killerTower.gen.id)?.stats?.goldBonus || 0) : 0;
+    // Record articulated death animation entry (cap max 40)
+    if (this.dyingEnemies.length >= 40) this.dyingEnemies.shift();
+    this.dyingEnemies.push({
+      def,
+      img: def.img,
+      x: enemy.x,
+      y: enemy.y,
+      facing: enemy.facing || 1,
+      seed: enemy.bobSeed || 0,
+      timer: 0,
+      maxTimer: 0.52,
+      scale: def.scale || 1,
+      airOffset: def.flying ? 38 : 0,
+    });
+
+    const trGold = killerTower?.gen ? (this.getEquippedTreasure(killerTower.gen.id)?.stats?.goldBonus || 0) : 0;
     const goldEarned = def.reward + (enemy.bountyGold || 0) + Math.round(this.decreeMod.killGoldBonus || 0) + trGold;
     this.gold += goldEarned;
     this.score += def.reward * (def.boss ? 6 : 1);
     if (killerTower) {
       killerTower.kills++;
-      if (killerTower.gen.trait?.type === 'execute' && killerTower.gen.trait.killStack) {
+      if (killerTower.gen?.trait?.type === 'execute' && killerTower.gen.trait.killStack) {
         killerTower.killStacks = Math.min(killerTower.gen.trait.maxStacks || 10, (killerTower.killStacks || 0) + 1);
+      }
+    }
+
+    // Award field hero XP if alive (global for bosses, <=260px otherwise)
+    if (this.hero && this.hero.respawnTimer <= 0) {
+      if (def.boss || Math.hypot(enemy.x - this.hero.x, enemy.y - this.hero.y) <= 260) {
+        this.gainHeroXp(def.boss ? 120 : def.elite ? 32 : 18);
       }
     }
 
@@ -1914,7 +3121,7 @@ export class GameEngine {
 
   // ==================== Allied Summons ====================
   spawnSummon(tower) {
-    const tr = tower.gen.trait;
+    const tr = tower?.gen?.trait;
     if (!tr || tr.type !== 'summon') return;
     const uType = tr.unitType || 'wooden_ox';
     const maxPerTower = tr.maxCount || (uType === 'trapped_camp' ? 2 : 3);
@@ -2080,6 +3287,31 @@ export class GameEngine {
     const skill = boss.def.bossSkill;
     audio.playBossSkill?.();
 
+    const hitMeleeTargetsInRadius = (cx, cy, r, dmgAmt, stunSec = 0, shredAmt = 0) => {
+      for (const t of this.towers) {
+        if (t.role !== 'vanguard') continue;
+        for (const s of t.soldiers || []) {
+          if (s.respawnTimer <= 0 && s.hp > 0 && Math.hypot(s.x - cx, s.y - cy) <= r) {
+            if (stunSec > 0) s.stunTimer = Math.max(s.stunTimer || 0, stunSec);
+            if (shredAmt > 0) {
+              s.armorShred = shredAmt;
+              s.shredTimer = 4.5;
+            }
+            this.damageSoldier(s, dmgAmt);
+          }
+        }
+        this.syncTowerSquadSummary(t);
+      }
+      for (const m of this.militia) {
+        if (m.lifeTimer > 0 && m.hp > 0 && Math.hypot(m.x - cx, m.y - cy) <= r) {
+          this.damageMilitia(m, dmgAmt);
+        }
+      }
+      if (this.hero && this.hero.respawnTimer <= 0 && Math.hypot(this.hero.x - cx, this.hero.y - cy) <= r) {
+        this.damageHero(dmgAmt);
+      }
+    };
+
     const bAtk = boss.atkScale || 1;
     if (skill === 'red_hare_charge') {
       audio.playNamedSfx?.('bridge_roar', 0.78);
@@ -2087,32 +3319,17 @@ export class GameEngine {
       this.vfx.spawnShockwave(boss.x, boss.y, 155, '#ef4444', 0.55, 9, true);
       this.vfx.spawnCalligraphy(boss.x, boss.y - 68, '赤兔奔襲！', '#fecaca', '#7f1d1d', 30, 1.15);
       this.releaseAllBlockedEnemy(boss);
-      for (const t of this.towers) {
-        if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(t.x - boss.x, t.y - boss.y) <= 155) {
-          t.stunTimer = Math.max(t.stunTimer, 2.0);
-          this.damageVanguard(t, (boss.def.meleeDmg || 55) * 1.45 * bAtk);
-        }
-      }
+      hitMeleeTargetsInRadius(boss.x, boss.y, 155, (boss.def.meleeDmg || 55) * 1.45 * bAtk, 2.0, 0);
     } else if (skill === 'cleave_roar') {
       this.vfx.addShake(8);
       this.vfx.spawnSlash(boss.x, boss.y, boss.facing === 1 ? 0 : Math.PI, 105, '#f97316', 18, 0.35);
       this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '碎甲重斬！', '#fdba74', '#7c2d12', 28, 1.0);
-      for (const t of this.towers) {
-        if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(t.x - boss.x, t.y - boss.y) <= 115) {
-          t.armorShred = 0.25;
-          t.shredTimer = 4.5;
-          this.damageVanguard(t, (boss.def.meleeDmg || 48) * 2.1 * bAtk);
-        }
-      }
+      hitMeleeTargetsInRadius(boss.x, boss.y, 115, (boss.def.meleeDmg || 48) * 2.1 * bAtk, 0, 0.25);
     } else if (skill === 'unyielding_shield') {
       boss.shield = Math.max(boss.shield || 0, Math.round(boss.maxHp * 0.16));
       this.vfx.spawnRing(boss.x, boss.y, 118, '#60a5fa', 0.52, 7);
       this.vfx.spawnCalligraphy(boss.x, boss.y - 66, '剛烈護體！', '#bfdbfe', '#1e3a8a', 28, 1.05);
-      for (const t of this.towers) {
-        if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(t.x - boss.x, t.y - boss.y) <= 120) {
-          this.damageVanguard(t, (boss.def.meleeDmg || 42) * 1.1 * bAtk);
-        }
-      }
+      hitMeleeTargetsInRadius(boss.x, boss.y, 120, (boss.def.meleeDmg || 42) * 1.1 * bAtk, 0, 0);
     } else if (skill === 'tiger_leopard_rush') {
       audio.playNamedSfx?.('cavalry_charge', 0.8);
       this.vfx.spawnShockwave(boss.x, boss.y, 145, '#60a5fa', 0.5, 7, false);
@@ -2141,12 +3358,13 @@ export class GameEngine {
       const candidates = this.towers.filter((t) => t.sealedClicks <= 0);
       if (candidates.length > 0) {
         const tg = candidates[Math.floor(Math.random() * candidates.length)];
+        const label = tg.gen?.name || tg.baseDef?.name || '兵塔';
         tg.sealedClicks = 2;
         tg.sealType = 'rock';
         tg.sealedTimer = 8.0;
         this.vfx.spawnRockDebris(tg.homeX, tg.homeY - 10, 12);
         this.vfx.spawnCalligraphy(tg.homeX, tg.homeY - 58, '落石封陣！', '#e7e5e4', '#44403c', 26, 1.2);
-        this.hooks.onBossAlert?.({ title: `${boss.def.name} 巨石壓封了 ${tg.gen.name}！（點擊 2 次碎石）` });
+        this.hooks.onBossAlert?.({ title: `${boss.def.name} 巨石壓封了 ${label}！（點擊 2 次碎石）` });
       }
     } else if (skill === 'dark_seal_fog') {
       audio.playNamedSfx?.('sima_arrive', 0.85);
@@ -2158,48 +3376,61 @@ export class GameEngine {
           return sb.dmg * sb.rate - sa.dmg * sa.rate;
         });
         const tg = candidates[0];
+        const label = tg.gen?.name || tg.baseDef?.name || '兵塔';
         tg.sealedClicks = 3;
         tg.sealType = 'fog';
         tg.sealedTimer = 7.0;
         this.vfx.spawnRing(tg.homeX, tg.homeY, 85, '#7c3aed', 0.6, 6);
         this.vfx.spawnCalligraphy(tg.homeX, tg.homeY - 58, '陰謀暗封！', '#ddd6fe', '#2e1065', 26, 1.2);
-        this.hooks.onBossAlert?.({ title: `${boss.def.name} 迷霧封印了 ${tg.gen.name}！（點擊 3 次驅散）` });
+        this.hooks.onBossAlert?.({ title: `${boss.def.name} 迷霧封印了 ${label}！（點擊 3 次驅散）` });
       }
     }
   }
 
-  damageVanguard(tower, rawDmg) {
-    if (!tower || tower.respawnTimer > 0) return;
-    tower.lastHitTime = this.time;
-    const st = this.getEffectiveStats(tower);
-    let dmg = Math.max(4, Math.round(rawDmg * (1 - st.armor) * st.dmgTakenMult));
+  damageSoldier(soldier, rawDmg) {
+    if (!soldier || soldier.respawnTimer > 0 || soldier.hp <= 0) return;
+    const tower = soldier.tower;
+    soldier.lastHitTime = this.time;
+    soldier.hurtAnim = 0.24;
+    const st = tower ? this.getEffectiveStats(tower) : { dmgTakenMult: 1 };
+    const arm = clamp((soldier.armor || 0.2) - (soldier.armorShred || 0), 0, 0.72);
+    let dmg = Math.max(4, Math.round(rawDmg * (1 - arm) * (st.dmgTakenMult || 1)));
     const totalHit = dmg;
-    if (tower.shield > 0) {
-      const ab = Math.min(tower.shield, dmg);
-      tower.shield -= ab;
+    if (soldier.shield > 0) {
+      const ab = Math.min(soldier.shield, dmg);
+      soldier.shield -= ab;
       dmg -= ab;
     }
-    tower.hp -= dmg;
-    this.vfx.spawnParticles(tower.x, tower.y - 10, 4, '#fca5a5', { speed: 75, size: 3, life: 0.3 });
+    soldier.hp -= dmg;
+    this.vfx.spawnParticles(soldier.x, soldier.y - 10, 4, '#fca5a5', { speed: 75, size: 3, life: 0.3 });
 
-    // Heavy single hit indicator on vanguard
-    if (totalHit >= tower.maxHp * 0.08) {
-      this.vfx.spawnText(tower.x, tower.y - 62, `-${totalHit}`, '#f87171', 19, 0.85);
+    if (soldier.isGeneral && totalHit >= soldier.maxHp * 0.08) {
+      this.vfx.spawnText(soldier.x, soldier.y - 62, `-${totalHit}`, '#f87171', 18, 0.8);
     }
 
-    if (tower.hp <= 0) {
-      tower.hp = 0;
-      tower.shield = 0;
-      this.releaseAllBlocked(tower);
-      tower.respawnTotal = Math.max(
-        2,
-        (tower.gen.respawnSec || 8) * (this.metaMods.vanguardRespawnMult || 1) * (this.decreeMod.respawnMult || 1)
-      );
-      tower.respawnTimer = tower.respawnTotal;
-      tower.x = tower.homeX;
-      tower.y = tower.homeY;
-      this.vfx.spawnCalligraphy(tower.homeX, tower.homeY - 40, '暫退重整', '#fca5a5', '#450a0a', 22, 1.0);
-      this.vfx.spawnInkSplash(tower.x, tower.y, 1.0, 'rgba(127, 29, 29, 0.45)');
+    if (soldier.hp <= 0) {
+      soldier.hp = 0;
+      soldier.shield = 0;
+      this.releaseAllBlocked(soldier);
+      soldier.respawnTimer = soldier.respawnTotal || 6.5;
+      soldier.state = 'die';
+      if (tower) {
+        soldier.x = tower.homeX;
+        soldier.y = tower.homeY;
+        if (soldier.isGeneral) {
+          this.vfx.spawnCalligraphy(tower.homeX, tower.homeY - 40, '暫退重整', '#fca5a5', '#450a0a', 22, 1.0);
+        }
+        this.vfx.spawnInkSplash(soldier.x, soldier.y, soldier.isGeneral ? 1.0 : 0.65, 'rgba(127, 29, 29, 0.45)');
+      }
+    }
+    if (tower) this.syncTowerSquadSummary(tower);
+  }
+
+  damageVanguard(tower, rawDmg) {
+    if (!tower || tower.role !== 'vanguard') return;
+    const targetSol = (tower.soldiers || []).find((s) => s.respawnTimer <= 0 && s.hp > 0);
+    if (targetSol) {
+      this.damageSoldier(targetSol, rawDmg);
     }
   }
 
@@ -2236,6 +3467,14 @@ export class GameEngine {
     for (const s of Object.values(this.stratagems)) {
       if (s.cd > 0) s.cd = Math.max(0, s.cd - dt);
     }
+    for (const it of this.interactables) {
+      if (it.cd > 0) it.cd = Math.max(0, it.cd - dt);
+    }
+    for (let i = this.dyingEnemies.length - 1; i >= 0; i--) {
+      const d = this.dyingEnemies[i];
+      d.timer += dt;
+      if (d.timer >= d.maxTimer) this.dyingEnemies.splice(i, 1);
+    }
 
     // Wait for manual Wave 1 start!
     if (!this.waitingForFirstWave) {
@@ -2268,6 +3507,8 @@ export class GameEngine {
     if (!this.running) return;
     this.updateSummons(dt);
     this.updateBlockingAndMelee(dt);
+    this.updateMilitia(dt);
+    this.updateHero(dt);
     this.updateTowers(dt);
     this.updateProjectiles(dt);
     this.updateCombos(dt);
@@ -2341,6 +3582,7 @@ export class GameEngine {
       }
 
       if (e.hitFlash > 0) e.hitFlash -= dt;
+      if (e.attackAnim > 0) e.attackAnim = Math.max(0, e.attackAnim - dt);
       if (e.hasteTimer > 0) e.hasteTimer -= dt;
       if (e.buffArmorTimer > 0) e.buffArmorTimer -= dt;
       if (e.shredTimer > 0) {
@@ -2383,15 +3625,35 @@ export class GameEngine {
       // Freeze / stun lock movement
       if (e.freezeTimer > 0) {
         e.freezeTimer -= dt;
+        e.shooting = false;
         continue;
       }
       if (e.stunTimer > 0) {
         e.stunTimer -= dt;
+        e.shooting = false;
+        continue;
+      }
+
+      // Shadow assassin vault leap parabola
+      if (e.vaultTimer > 0) {
+        e.vaultTimer = Math.max(0, e.vaultTimer - dt);
+        const p = clamp(1 - e.vaultTimer / 0.45, 0, 1);
+        e.x = e.vaultStartX + (e.vaultTargetX - e.vaultStartX) * p;
+        e.y = e.vaultStartY + (e.vaultTargetY - e.vaultStartY) * p;
+        if (Math.abs(e.vaultTargetX - e.vaultStartX) > 0.5) e.facing = e.vaultTargetX >= e.vaultStartX ? 1 : -1;
+        if (Math.random() < dt * 28) {
+          this.vfx.spawnParticles(e.x, e.y - 16, 1, '#6b21a8', { speed: 32, size: 4.5, life: 0.28 });
+        }
+        if (e.vaultTimer <= 0) {
+          e.seg = e.vaultTargetSeg;
+          e.progress += 68;
+        }
         continue;
       }
 
       // Charmed enemy: walks back toward spawn & fights nearby enemies!
       if (e.charmTimer > 0) {
+        e.shooting = false;
         e.charmTimer -= dt;
         e.charmAtkCd = (e.charmAtkCd || 0) - dt;
         const foe = this.enemies.find((o) => o !== e && !o.dead && !o.charmTimer && Math.hypot(o.x - e.x, o.y - e.y) <= 58);
@@ -2399,6 +3661,7 @@ export class GameEngine {
           e.facing = foe.x >= e.x ? 1 : -1;
           if (e.charmAtkCd <= 0) {
             e.charmAtkCd = 0.72;
+            e.attackAnim = 0.42;
             const cDmg = Math.max(24, (e.def.meleeDmg || 22) * 1.45 * (e.atkScale || 1));
             this.vfx.spawnSlash(e.x, e.y, Math.atan2(foe.y - e.y, foe.x - e.x), 30, '#f472b6', 6, 0.16);
             this.applyDamage(foe, cDmg, 'phys', { id: 'charm_ally' });
@@ -2428,39 +3691,74 @@ export class GameEngine {
         continue;
       }
 
-      // Ranged enemy harassment (archer / shaman / yellow_priestess) while marching or stopped
-      if (e.def.id === 'archer' || e.def.id === 'shaman' || e.def.id === 'yellow_priestess') {
-        e.rangedCd = (e.rangedCd ?? 1.6) - dt;
-        if (e.rangedCd <= 0) {
-          let closestV = null;
-          let closestD = 180;
-          for (const t of this.towers) {
-            if (t.gen.role !== 'vanguard' || t.respawnTimer > 0 || t.sealedClicks > 0) continue;
-            const d = Math.hypot(t.x - e.x, t.y - e.y);
+      // Ranged enemy stop-and-shoot (archer / shaman / yellow_priestess) targeting soldiers / militia / hero
+      e.shooting = false;
+      if (e.def.stopAndShoot || e.def.id === 'archer' || e.def.id === 'shaman' || e.def.id === 'yellow_priestess') {
+        const shootRange = e.def.shootRange || 168;
+        let closest = null;
+        let closestD = shootRange;
+        let closestKind = null;
+
+        for (const t of this.towers) {
+          if (t.role !== 'vanguard' || t.sealedClicks > 0) continue;
+          for (const sol of t.soldiers || []) {
+            if (sol.respawnTimer > 0 || sol.hp <= 0) continue;
+            const d = Math.hypot(sol.x - e.x, sol.y - e.y);
             if (d <= closestD) {
               closestD = d;
-              closestV = t;
+              closest = sol;
+              closestKind = 'soldier';
             }
           }
-          if (closestV) {
-            e.rangedCd = 2.2;
+        }
+        for (const m of this.militia) {
+          if (m.lifeTimer <= 0 || m.hp <= 0) continue;
+          const d = Math.hypot(m.x - e.x, m.y - e.y);
+          if (d <= closestD) {
+            closestD = d;
+            closest = m;
+            closestKind = 'militia';
+          }
+        }
+        if (this.hero && this.hero.respawnTimer <= 0) {
+          const d = Math.hypot(this.hero.x - e.x, this.hero.y - e.y);
+          if (d <= closestD) {
+            closestD = d;
+            closest = this.hero;
+            closestKind = 'hero';
+          }
+        }
+
+        if (closest && !e.blockedBy) {
+          e.rangedCd = (e.rangedCd ?? 0.6) - dt;
+          e.facing = closest.x >= e.x ? 1 : -1;
+          if (e.rangedCd <= 0) {
+            e.rangedCd = 2.0;
+            e.attackAnim = 0.45;
             const isArrow = e.def.id === 'archer';
             this.projectiles.push({
               isEnemy: true,
               x: e.x,
               y: e.y - 18,
-              tx: closestV.x,
-              ty: closestV.y - 16,
-              targetTower: closestV,
+              tx: closest.x,
+              ty: closest.y - 16,
+              targetSoldier: closestKind === 'soldier' ? closest : null,
+              targetMilitia: closestKind === 'militia' ? closest : null,
+              targetHero: closestKind === 'hero' ? closest : null,
+              targetTower: closestKind === 'soldier' ? closest.tower : null,
               speed: isArrow ? 410 : 330,
               dmg: 0.52 * (e.def.meleeDmg || 28) * (e.atkScale || 1),
               color: isArrow ? '#fb7185' : '#c084fc',
               style: isArrow ? 'enemy_arrow' : 'enemy_orb',
-              ang: Math.atan2(closestV.y - e.y, closestV.x - e.x),
+              ang: Math.atan2(closest.y - e.y, closest.x - e.x),
             });
-          } else {
-            e.rangedCd = 0.25;
           }
+          if (e.def.stopAndShoot) {
+            e.shooting = true;
+            continue;
+          }
+        } else {
+          e.rangedCd = Math.max(0.2, (e.rangedCd ?? 0.6) - dt);
         }
       }
 
@@ -2545,37 +3843,49 @@ export class GameEngine {
   }
 
   updateBlockingAndMelee(dt) {
-    const blockers = [
-      ...this.towers.filter((t) => t.gen.role === 'vanguard'),
-      ...this.summons.filter((s) => s.unitType === 'trapped_camp' && !s.dead),
-    ];
+    const blockers = [];
+    for (const t of this.towers) {
+      if (t.role !== 'vanguard' || t.sealedClicks > 0) continue;
+      for (const s of t.soldiers || []) blockers.push(s);
+    }
+    if (this.hero && this.hero.respawnTimer <= 0 && !this.hero.moving) {
+      blockers.push(this.hero);
+    }
+    for (const m of this.militia) {
+      if (m.lifeTimer > 0 && m.hp > 0) blockers.push(m);
+    }
+    for (const sm of this.summons) {
+      if (sm.unitType === 'trapped_camp' && !sm.dead) blockers.push(sm);
+    }
 
     // Prune stale links
     for (const b of blockers) {
       if (!Array.isArray(b.blocking)) b.blocking = [];
-      const isDown = (b.respawnTimer || 0) > 0 || (b.sealedClicks || 0) > 0 || b.hp <= 0 || b.dead;
+      const isDown = (b.respawnTimer || 0) > 0 || (b.tower?.sealedClicks || 0) > 0 || b.hp <= 0 || b.dead || (b.kind === 'militia' && b.lifeTimer <= 0);
       if (isDown) {
         this.releaseAllBlocked(b);
         continue;
       }
       b.blocking = b.blocking.filter((e) => {
-        const valid = !e.dead && !e.charmTimer && e.blockedBy === b && Math.hypot(e.x - b.x, e.y - b.y) <= 84;
+        const valid = !e.dead && !e.charmTimer && !e.def.flying && e.blockedBy === b && Math.hypot(e.x - b.x, e.y - b.y) <= 84;
         if (!valid && e.blockedBy === b) e.blockedBy = null;
         return valid;
       });
     }
 
-    // Intercept unblocked enemies near active blockers
+    // Intercept unblocked ground enemies near active blockers
     for (const e of this.enemies) {
-      if (e.dead || e.charmTimer > 0 || e.blockedBy) continue;
+      if (e.dead || e.charmTimer > 0 || e.blockedBy || e.def.flying || e.vaultTimer > 0) continue;
       const eCost = e.def.blockCost || 1;
       const isBoss = Boolean(e.def.boss || eCost >= 99);
 
       let chosen = null;
-      let bestDist = 58;
+      let bestDist = 62;
       for (const b of blockers) {
-        if ((b.respawnTimer || 0) > 0 || (b.sealedClicks || 0) > 0 || (b.stunTimer || 0) > 0 || b.hp <= 0) continue;
-        const cap = b.gen ? this.getEffectiveStats(b).blockCap : (b.blockCap || 2);
+        if ((b.respawnTimer || 0) > 0 || (b.tower?.sealedClicks || 0) > 0 || (b.stunTimer || 0) > 0 || b.hp <= 0 || b.moving) continue;
+        const cap = b.gen && !b.tower
+          ? (b.gen.role === 'vanguard' ? 2 : 1)
+          : (b.blockCap || 1);
         const used = b.blocking.reduce((s, o) => s + (o.def.boss ? cap : (o.def.blockCost || 1)), 0);
         const canFit = isBoss
           ? (b.blocking.length === 0 || (used < cap && !b.blocking.some((o) => o.def.boss)))
@@ -2588,20 +3898,37 @@ export class GameEngine {
         }
       }
       if (chosen) {
+        if (e.def.vaultLeap && !e.hasVaulted) {
+          e.hasVaulted = true;
+          e.vaultTimer = 0.45;
+          e.vaultStartX = e.x;
+          e.vaultStartY = e.y;
+          const dest = this.advanceEnemyAlongPath(e, 68);
+          e.vaultTargetX = dest.x;
+          e.vaultTargetY = dest.y;
+          e.vaultTargetSeg = dest.seg;
+          e.shooting = false;
+          this.vfx.spawnParticles(e.x, e.y - 14, 10, '#a855f7', { speed: 95, upward: 35, size: 4, life: 0.38 });
+          this.vfx.spawnText(e.x, e.y - 36, '影躍！', '#d8b4fe', 14, 0.72);
+          continue;
+        }
         e.blockedBy = chosen;
         chosen.blocking.push(e);
       }
     }
 
-    // Arrange blocked enemies organically in semicircle & process enemy melee swings
+    // Arrange blocked enemies at 24px duel spacing facing blocker & process enemy melee swings
     for (const b of blockers) {
       if (b.blocking.length === 0) continue;
       const cnt = b.blocking.length;
+      if (b.blocking[0]) {
+        b.facing = b.blocking[0].x >= b.x ? 1 : -1;
+      }
       b.blocking.forEach((e, idx) => {
         const angle = cnt === 1 ? Math.PI : Math.PI * (0.68 + (0.64 * idx) / Math.max(1, cnt - 1));
         const faceSign = b.facing === -1 ? 1 : -1;
-        const tx = b.x + Math.cos(angle) * 26 * faceSign;
-        const ty = b.y + Math.sin(angle) * 16;
+        const tx = b.x + Math.cos(angle) * 24 * faceSign;
+        const ty = b.y + Math.sin(angle) * 14;
         e.x += (tx - e.x) * Math.min(1, dt * 10);
         e.y += (ty - e.y) * Math.min(1, dt * 10);
         e.facing = b.x >= e.x ? 1 : -1;
@@ -2610,11 +3937,16 @@ export class GameEngine {
         e.meleeCd = (e.meleeCd || 0.3) - dt;
         if (e.meleeCd <= 0) {
           e.meleeCd = 1 / (e.def.meleeRate || 1.0);
+          e.attackAnim = 0.42;
           const dmg = (e.def.meleeDmg || 18) * (e.atkScale || 1);
           this.vfx.spawnParticles((e.x + b.x) / 2, (e.y + b.y) / 2 - 8, 5, '#fef08a', { speed: 105, size: 2.8, life: 0.25 });
           audio.playBlockClash?.();
-          if (b.gen) {
-            this.damageVanguard(b, dmg);
+          if (b.tower) {
+            this.damageSoldier(b, dmg);
+          } else if (b.gen) {
+            this.damageHero(dmg);
+          } else if (b.kind === 'militia') {
+            this.damageMilitia(b, dmg);
           } else {
             let rem = Math.round(dmg * (1 - (b.armor || 0.25)));
             if (b.shield > 0) {
@@ -2629,9 +3961,125 @@ export class GameEngine {
     }
   }
 
+  updateBarracksSquad(tower, dt, stats) {
+    if (tower.doorOpen > 0) tower.doorOpen = Math.max(0, tower.doorOpen - dt * 1.4);
+    if (!Array.isArray(tower.soldiers) || tower.soldiers.length === 0) {
+      this.syncBarracksSquad(tower);
+    }
+
+    for (const s of tower.soldiers || []) {
+      if (s.attackAnim > 0) s.attackAnim = Math.max(0, s.attackAnim - dt);
+      if (s.hurtAnim > 0) s.hurtAnim = Math.max(0, s.hurtAnim - dt);
+      if (s.skillAnim > 0) s.skillAnim = Math.max(0, s.skillAnim - dt);
+      if (s.ultAnim > 0) s.ultAnim = Math.max(0, s.ultAnim - dt);
+      if (s.shredTimer > 0) {
+        s.shredTimer -= dt;
+        if (s.shredTimer <= 0) s.armorShred = 0;
+      }
+
+      if (s.respawnTimer > 0) {
+        s.respawnTimer = Math.max(0, s.respawnTimer - dt);
+        s.state = 'die';
+        if (s.respawnTimer <= 0) {
+          s.hp = s.maxHp;
+          s.shield = 0;
+          s.lastHitTime = -10;
+          s.x = tower.homeX;
+          s.y = tower.homeY + 6;
+          s.state = 'run';
+          tower.doorOpen = 1.0;
+          if (s.isGeneral && tower.gen) {
+            this.vfx.spawnShockwave(tower.homeX, tower.homeY, 76, FACTIONS[tower.gen.faction]?.light || '#fde047', 0.45, 5, false);
+            this.vfx.spawnCalligraphy(tower.homeX, tower.homeY - 48, '重返戰線！', '#fef08a', '#1c1917', 22, 0.9);
+            audio.playBuild();
+          }
+        }
+        continue;
+      }
+
+      if (s.blocking.length === 0 && (this.time - (s.lastHitTime ?? -10)) >= 3.0 && s.hp < s.maxHp) {
+        s.hp = Math.min(s.maxHp, s.hp + s.maxHp * 0.035 * dt);
+      }
+
+      if (s.stunTimer > 0) {
+        s.stunTimer = Math.max(0, s.stunTimer - dt);
+        s.state = 'hurt';
+        continue;
+      }
+
+      const fx = clamp(tower.rallyX + (s.offsetX || 0), 24, BASE_W - 24);
+      const fy = clamp(tower.rallyY + (s.offsetY || 0), 40, BASE_H - 24);
+      let moving = false;
+      if (s.blocking.length === 0) {
+        const dx = fx - s.x;
+        const dy = fy - s.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 2) {
+          const step = Math.min(dist, 190 * dt);
+          s.x += (dx / dist) * step;
+          s.y += (dy / dist) * step;
+          if (Math.abs(dx) > 0.5) s.facing = dx >= 0 ? 1 : -1;
+          moving = true;
+        }
+      }
+
+      s.cd -= dt;
+      if (s.cd <= 0) {
+        let target = s.blocking.find((e) => !e.dead && !e.charmTimer) || null;
+        if (!target) {
+          const reach = s.isGeneral ? Math.max(68, stats.range * 0.52) : 54;
+          target = this.enemies
+            .filter((e) => !e.dead && !e.charmTimer && !e.def.flying && Math.hypot(e.x - s.x, e.y - s.y) <= reach)
+            .sort((a, b) => b.progress - a.progress)[0] || null;
+        }
+        if (target) {
+          s.cd = 1 / Math.max(0.25, s.rate || 0.95);
+          s.facing = target.x >= s.x ? 1 : -1;
+          s.attackAnim = 0.45;
+          if (s.isGeneral && tower.gen) {
+            tower.x = s.x;
+            tower.y = s.y;
+            tower.facing = s.facing;
+            tower.anim = 1;
+            tower.rage = Math.min(tower.gen.maxRage, tower.rage + (6.8 + (tower.level - 1) * 1.2) * stats.rageGainMult);
+            audio.playAttack('vanguard', tower.gen.vfx, tower.gen.id);
+            this.performAttack(tower, target, stats);
+          } else {
+            const ang = Math.atan2(target.y - s.y, target.x - s.x);
+            const slashColor = tower.gen ? (FACTIONS[tower.gen.faction]?.light || '#fde047') : '#d6d3d1';
+            this.vfx.spawnSlash(s.x, s.y, ang, 34, slashColor, 7, 0.18);
+            if (tower.gen && tower.level >= 3) {
+              tower.rage = Math.min(tower.gen.maxRage, tower.rage + 2.0 * stats.rageGainMult);
+            }
+            this.applyDamage(target, s.dmg, 'phys', {
+              id: s.kind === 'retinue' ? 'retinue_blade' : 'barracks_soldier',
+              _tower: tower,
+              armorShred: tower.gen ? 0 : stats.armorShred,
+            });
+          }
+        } else {
+          s.cd = 0.08;
+        }
+      }
+
+      if (s.ultAnim > 0) s.state = 'ult';
+      else if (s.skillAnim > 0) s.state = 'skill';
+      else if (s.attackAnim > 0) s.state = 'attack';
+      else if (s.hurtAnim > 0) s.state = 'hurt';
+      else if (moving) s.state = 'run';
+      else s.state = 'idle';
+    }
+
+    this.syncTowerSquadSummary(tower);
+  }
+
   updateTowers(dt) {
     for (const t of this.towers) {
       if (t.anim > 0) t.anim = Math.max(0, t.anim - dt * 3.8);
+      if (t.attackAnim > 0) t.attackAnim = Math.max(0, t.attackAnim - dt);
+      if (t.skillAnim > 0) t.skillAnim = Math.max(0, t.skillAnim - dt);
+      if (t.ultAnim > 0) t.ultAnim = Math.max(0, t.ultAnim - dt);
+      if (t.hurtAnim > 0) t.hurtAnim = Math.max(0, t.hurtAnim - dt);
       if (t.ultGlow > 0) t.ultGlow = Math.max(0, t.ultGlow - dt * 1.4);
       if (t.shredTimer > 0) {
         t.shredTimer -= dt;
@@ -2650,52 +4098,15 @@ export class GameEngine {
         }
       }
 
-      // Vanguard respawn recovery & rally movement
-      if (t.gen.role === 'vanguard') {
-        if (t.respawnTimer > 0) {
-          t.respawnTimer -= dt;
-          if (t.respawnTimer <= 0) {
-            t.respawnTimer = 0;
-            const st = this.getEffectiveStats(t);
-            t.maxHp = st.maxHp;
-            t.hp = st.maxHp;
-            t.shield = 0;
-            t.lastHitTime = -10;
-            t.x = t.rallyX;
-            t.y = t.rallyY;
-            this.vfx.spawnShockwave(t.x, t.y, 78, FACTIONS[t.gen.faction].light, 0.45, 5, false);
-            this.vfx.spawnCalligraphy(t.x, t.y - 48, '重返戰線！', '#fef08a', '#1c1917', 22, 0.9);
-            audio.playBuild();
-          }
-          continue;
-        }
+      const stats = this.getEffectiveStats(t);
 
-        // Out-of-combat regen strictly after 3.0s since last hit AND not blocking
-        if (t.blocking.length === 0 && (this.time - (t.lastHitTime ?? -10)) >= 3.0 && t.hp < t.maxHp) {
-          t.hp = Math.min(t.maxHp, t.hp + t.maxHp * 0.035 * dt);
-        }
-
-        if (t.stunTimer > 0) {
-          t.stunTimer -= dt;
-          continue;
-        }
-
-        // Move back toward rally point when idle
-        if (t.blocking.length === 0) {
-          const dx = t.rallyX - t.x;
-          const dy = t.rallyY - t.y;
-          const dist = Math.hypot(dx, dy);
-          if (dist > 2) {
-            const step = Math.min(dist, 210 * dt);
-            t.x += (dx / dist) * step;
-            t.y += (dy / dist) * step;
-            if (Math.abs(dx) > 0.5) t.facing = dx >= 0 ? 1 : -1;
-          }
-        }
+      // Vanguard 3-soldier squad combat
+      if (t.role === 'vanguard') {
+        this.updateBarracksSquad(t, dt, stats);
       }
 
-      // Trait: summon
-      if (t.gen.trait?.type === 'summon') {
+      // Trait: summon (promoted Lv.3-4 generals only)
+      if (t.gen?.trait?.type === 'summon') {
         t.summonTimer -= dt;
         if (t.summonTimer <= 0 && !this.waitingForFirstWave && (this.enemies.length > 0 || t.gen.trait.unitType === 'trapped_camp')) {
           t.summonTimer = t.gen.trait.interval || 9.5;
@@ -2703,21 +4114,31 @@ export class GameEngine {
         }
       }
 
-      // Trait: healer_ally
-      if (t.gen.trait?.type === 'healer_ally') {
+      // Trait: healer_ally (heals injured barracks soldiers and field hero)
+      if (t.gen?.trait?.type === 'healer_ally') {
         t.healAllyTimer -= dt;
         if (t.healAllyTimer <= 0) {
           t.healAllyTimer = t.gen.trait.interval || 2.2;
-          const allies = this.towers.filter(
-            (a) => a.gen.role === 'vanguard' && a.respawnTimer <= 0 && Math.hypot(a.x - t.homeX, a.y - t.homeY) <= t.gen.range * 1.45
-          );
-          const needHeal = allies.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
+          const allyUnits = [];
+          for (const ally of this.towers) {
+            if (ally.role !== 'vanguard') continue;
+            for (const sol of ally.soldiers || []) {
+              if (sol.respawnTimer <= 0 && sol.hp > 0 && Math.hypot(sol.x - t.homeX, sol.y - t.homeY) <= t.gen.range * 1.45) {
+                allyUnits.push(sol);
+              }
+            }
+          }
+          if (this.hero && this.hero.respawnTimer <= 0 && Math.hypot(this.hero.x - t.homeX, this.hero.y - t.homeY) <= t.gen.range * 1.45) {
+            allyUnits.push(this.hero);
+          }
+          const needHeal = allyUnits.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
           if (needHeal && (needHeal.hp < needHeal.maxHp || (t.gen.trait.shieldAmt || 0) > 0)) {
             const healAmt = Math.round(needHeal.maxHp * (t.gen.trait.healPct || 0.14));
             needHeal.hp = Math.min(needHeal.maxHp, needHeal.hp + healAmt);
             if (t.gen.trait.shieldAmt) {
               needHeal.shield = Math.min(Math.round(needHeal.maxHp * 0.5), (needHeal.shield || 0) + t.gen.trait.shieldAmt);
             }
+            if (needHeal.tower) this.syncTowerSquadSummary(needHeal.tower);
             this.vfx.spawnBeam(t.homeX, t.homeY - 22, needHeal.x, needHeal.y - 16, '#4ade80', 6, 0.36);
             this.vfx.spawnRing(needHeal.x, needHeal.y, 44, '#86efac', 0.38, 3.5);
             if (healAmt > 0) this.vfx.spawnText(needHeal.x, needHeal.y - 38, `+${healAmt}`, '#86efac', 13, 0.65);
@@ -2725,61 +4146,94 @@ export class GameEngine {
         }
       }
 
-      const stats = this.getEffectiveStats(t);
+      // Periodic KR Auto Signature Skill (Lv.3-4 promoted generals)
+      const vanguardReady = t.role !== 'vanguard' || (t.soldiers?.[0] && t.soldiers[0].respawnTimer <= 0 && t.soldiers[0].hp > 0);
+      if (t.level >= 3 && t.gen && t.autoSkill && vanguardReady) {
+        const skillTarget = this.findBestTarget(t, stats.range * 1.1, stats.antiAir);
+        const canHeal = t.autoSkill.kind === 'heal_ward' && (
+          this.towers.some((a) => a.role === 'vanguard' && a.soldiers?.some((s) => s.respawnTimer <= 0 && s.hp < s.maxHp)) ||
+          (this.hero && this.hero.respawnTimer <= 0 && this.hero.hp < this.hero.maxHp)
+        );
+        if (skillTarget || canHeal) {
+          t.autoSkillTimer -= dt;
+          if (t.autoSkillTimer <= 0) {
+            this.triggerAutoSkill(t, skillTarget, stats);
+          }
+        } else {
+          t.autoSkillTimer = Math.max(0.1, t.autoSkillTimer - dt);
+        }
+      }
 
-      // Auto-ult trigger
-      if (this.autoUlt && t.rage >= t.gen.maxRage) {
-        const hasTarget = this.findBestTarget(t, Math.max(stats.range * 1.15, t.gen.ultRadius));
+      // Auto-ult trigger (Lv.3-4 promoted generals only)
+      if (this.autoUlt && t.gen && t.level >= 3 && t.rage >= t.gen.maxRage) {
+        const hasTarget = this.findBestTarget(t, Math.max(stats.range * 1.15, t.gen.ultRadius), stats.antiAir);
         if (hasTarget) {
           this.triggerUltimate(t.slotId);
           continue;
         }
       }
 
+      // Non-vanguard towers attack here
+      if (t.role === 'vanguard') continue;
+
       t.cd -= dt;
       if (t.cd > 0) continue;
 
-      let target = null;
-      if (t.gen.role === 'vanguard' && t.blocking.length > 0) {
-        target = t.blocking.find((e) => !e.dead && !e.charmTimer) || null;
-      }
-      if (!target) {
-        target = this.findBestTarget(t, t.gen.role === 'vanguard' ? Math.max(68, stats.range * 0.68) : stats.range);
-      }
+      const target = this.findBestTarget(t, stats.range, stats.antiAir);
       if (!target) {
         t.cd = 0.08;
         continue;
       }
 
       t.cd = 1 / Math.max(0.2, stats.rate);
-      t.facing = target.x >= t.x ? 1 : -1;
+      t.facing = target.x >= t.homeX ? 1 : -1;
       t.anim = 1;
-      const ang = Math.atan2(target.y - t.y, target.x - t.x);
+      t.attackAnim = 0.45;
+      const ang = Math.atan2(target.y - t.homeY, target.x - t.homeX);
       t.animDirX = Math.cos(ang);
       t.animDirY = Math.sin(ang);
 
-      t.rage = Math.min(t.gen.maxRage, t.rage + (6.8 + (t.level - 1) * 1.2) * stats.rageGainMult);
-      audio.playAttack(t.gen.role, t.gen.vfx, t.gen.id);
+      if (t.gen && t.level >= 3) {
+        t.rage = Math.min(t.gen.maxRage, t.rage + (6.8 + (t.level - 1) * 1.2) * stats.rageGainMult);
+      }
+      audio.playAttack(t.role, t.gen?.vfx || (t.role === 'archer' ? 'arrow' : t.role === 'siege' ? 'cannon' : 'magic'), t.gen?.id || '');
       this.performAttack(t, target, stats);
     }
   }
 
   performAttack(tower, target, stats) {
     const g = tower.gen;
-    const src = {
-      ...g,
-      _tower: tower,
-      armorShred: Math.max(g.armorShred || 0, stats.armorShred),
-      burn: Math.max(g.burn || 0, stats.treasure?.burn || 0),
-      slow: Math.max(g.slow || 0, stats.treasure?.slow || 0),
-    };
-    const extra = { _towerStats: stats };
-    const color = g.ultColor || FACTIONS[g.faction].light;
+    const role = tower.role;
+    const vfxStyle = g?.vfx || (role === 'archer' ? 'arrow' : role === 'strategist' ? 'magic' : role === 'siege' ? 'cannon' : 'slash');
+    const dmgType = g?.dmgType || stats.dmgType || 'phys';
+    const multiCount = g?.multi || stats.multi || 1;
+    const src = g
+      ? {
+          ...g,
+          _tower: tower,
+          antiAir: stats.antiAir,
+          armorShred: Math.max(g.armorShred || 0, stats.armorShred),
+          burn: Math.max(g.burn || 0, stats.treasure?.burn || 0),
+          slow: Math.max(g.slow || 0, stats.treasure?.slow || 0),
+        }
+      : {
+          id: `base_${role}`,
+          role,
+          dmgType,
+          antiAir: stats.antiAir,
+          antiCav: stats.antiCav || 0,
+          slow: stats.slow || 0,
+          armorShred: stats.armorShred || 0,
+          vfx: vfxStyle,
+          _tower: tower,
+        };
+    const extra = { _towerStats: stats, hitAir: stats.antiAir };
+    const color = g ? (g.ultColor || FACTIONS[g.faction]?.light || '#fde047') : (tower.baseDef?.color || '#fde047');
 
     // Trait: shuttle (dash-slash cluster + bleed!)
-    if (g.role === 'vanguard' && g.trait?.type === 'shuttle') {
+    if (g && role === 'vanguard' && g.trait?.type === 'shuttle') {
       const hits = this.getEnemiesInRadius(tower.x, tower.y, Math.max(96, stats.range * 0.85))
-        .filter((e) => !e.charmTimer)
+        .filter((e) => !e.charmTimer && !e.def.flying)
         .slice(0, g.trait.hits || 3);
       if (hits.length > 0) {
         let px = tower.x;
@@ -2797,20 +4251,22 @@ export class GameEngine {
       }
     }
 
-    if (g.role === 'vanguard') {
+    if (role === 'vanguard') {
       const ang = Math.atan2(target.y - tower.y, target.x - tower.x);
       this.vfx.spawnSlash(tower.x, tower.y, ang, Math.min(72, Math.max(46, stats.range * 0.56)), color, 11 + tower.level * 2, 0.24);
       if (stats.aoe > 0) {
-        this.damageArea(target.x, target.y, stats.aoe, stats.dmg, 'phys', src, extra);
-      } else if (g.multi > 1) {
-        const hits = this.getEnemiesInRadius(tower.x, tower.y, Math.max(85, stats.range * 0.72)).slice(0, g.multi);
+        this.damageArea(target.x, target.y, stats.aoe, stats.dmg, 'phys', src, { ...extra, hitAir: false });
+      } else if (multiCount > 1) {
+        const hits = this.getEnemiesInRadius(tower.x, tower.y, Math.max(85, stats.range * 0.72))
+          .filter((e) => !e.def.flying)
+          .slice(0, multiCount);
         hits.forEach((e) => this.applyDamage(e, stats.dmg * 0.85, 'phys', src, extra));
       } else {
         this.applyDamage(target, stats.dmg, 'phys', src, extra);
       }
-    } else if (g.role === 'strategist' && g.vfx === 'lightning') {
+    } else if (role === 'strategist' && (vfxStyle === 'lightning' || (!g && multiCount > 1))) {
       const chain = [target];
-      const maxChain = (g.multi || 1) + Math.round(this.decreeMod.lightningBounce || 0);
+      const maxChain = multiCount + Math.round(this.decreeMod.lightningBounce || 0);
       if (maxChain > 1) {
         for (const e of this.enemies) {
           if (chain.length >= maxChain) break;
@@ -2828,12 +4284,12 @@ export class GameEngine {
         py = e.y;
       });
     } else {
-      const count = g.role === 'archer' && g.multi > 1 ? g.multi : 1;
+      const count = role === 'archer' && multiCount > 1 ? multiCount : 1;
       const targets = [target];
       if (count > 1) {
         for (const e of this.enemies) {
           if (targets.length >= count) break;
-          if (!e.dead && !e.charmTimer && e !== target && Math.hypot(e.x - tower.homeX, e.y - tower.homeY) <= stats.range) {
+          if (!e.dead && !e.charmTimer && e !== target && (stats.antiAir || !e.def.flying) && Math.hypot(e.x - tower.homeX, e.y - tower.homeY) <= stats.range) {
             targets.push(e);
           }
         }
@@ -2845,12 +4301,12 @@ export class GameEngine {
           tx: tg.x,
           ty: tg.y,
           target: tg,
-          speed: g.role === 'archer' ? 580 : g.role === 'siege' ? 365 : 450,
+          speed: role === 'archer' ? 580 : role === 'siege' ? 365 : 450,
           dmg: stats.dmg * (targets.length > 1 ? 0.78 : 1),
-          dmgType: g.dmgType,
+          dmgType,
           aoe: stats.aoe,
           color,
-          style: g.vfx,
+          style: vfxStyle,
           ang: Math.atan2(tg.y - tower.homeY, tg.x - tower.homeX),
           source: src,
           extra,
@@ -2863,20 +4319,56 @@ export class GameEngine {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       if (p.isEnemy) {
-        const tgt = p.targetTower;
-        if (!tgt || tgt.respawnTimer > 0 || !this.towers.includes(tgt)) {
+        let tx = p.tx;
+        let ty = p.ty;
+        let alive = false;
+        let onHit = null;
+
+        if (p.targetSoldier) {
+          const sol = p.targetSoldier;
+          if (sol.respawnTimer <= 0 && sol.hp > 0 && sol.tower && this.towers.includes(sol.tower)) {
+            alive = true;
+            tx = sol.x;
+            ty = sol.y - 14;
+            onHit = () => this.damageSoldier(sol, p.dmg);
+          }
+        } else if (p.targetMilitia) {
+          const mil = p.targetMilitia;
+          if (mil.lifeTimer > 0 && mil.hp > 0 && this.militia.includes(mil)) {
+            alive = true;
+            tx = mil.x;
+            ty = mil.y - 14;
+            onHit = () => this.damageMilitia(mil, p.dmg);
+          }
+        } else if (p.targetHero) {
+          const h = p.targetHero;
+          if (h === this.hero && h.respawnTimer <= 0 && h.hp > 0) {
+            alive = true;
+            tx = h.x;
+            ty = h.y - 18;
+            onHit = () => this.damageHero(p.dmg);
+          }
+        } else if (p.targetTower) {
+          const tgt = p.targetTower;
+          if (tgt.respawnTimer <= 0 && this.towers.includes(tgt)) {
+            alive = true;
+            tx = tgt.x;
+            ty = tgt.y - 16;
+            onHit = () => this.damageVanguard(tgt, p.dmg);
+          }
+        }
+
+        if (!alive) {
           this.projectiles.splice(i, 1);
           continue;
         }
-        const tx = tgt.x;
-        const ty = tgt.y - 16;
         p.tx = tx;
         p.ty = ty;
         const dx = tx - p.x;
         const dy = ty - p.y;
         const dist = Math.hypot(dx, dy);
         if (dist <= p.speed * dt + 10) {
-          this.damageVanguard(tgt, p.dmg);
+          onHit();
           const impactColor = p.style === 'enemy_orb' ? '#c084fc' : '#fb7185';
           this.vfx.spawnParticles(tx, ty, 6, impactColor, { speed: 95, size: 3.4, life: 0.34 });
           if (p.style === 'enemy_orb') {
@@ -2940,6 +4432,15 @@ export class GameEngine {
       atkScale: resolvedAtkScale,
       facing: 1,
       hitFlash: 0,
+      attackAnim: 0,
+      shooting: false,
+      hasVaulted: false,
+      vaultTimer: 0,
+      vaultStartX: 0,
+      vaultStartY: 0,
+      vaultTargetX: 0,
+      vaultTargetY: 0,
+      vaultTargetSeg: 0,
       slowAmt: 0,
       slowTimer: 0,
       freezeTimer: 0,
@@ -3023,20 +4524,37 @@ export class GameEngine {
     // Active rally placement leash & live preview flag
     this.drawRallyOverlay(ctx);
 
+    // Clickable map interactables
+    this.drawInteractables(ctx);
+
     // Clickable spawn gate battle flag
     this.drawSpawnGateFlags(ctx);
 
-    // Depth-sorted entities (granaries + summons + enemies + towers)
+    // Depth-sorted entities (granaries + summons + dyingEnemies + militia + soldiers + hero + enemies + towers)
     const drawList = [];
     for (const gr of this.granaries) drawList.push({ y: gr.y, type: 'granary', obj: gr });
     for (const sm of this.summons) drawList.push({ y: sm.y, type: 'summon', obj: sm });
-    for (const e of this.enemies) drawList.push({ y: e.y, type: 'enemy', obj: e });
-    for (const t of this.towers) drawList.push({ y: t.y, type: 'tower', obj: t });
+    for (const d of this.dyingEnemies) drawList.push({ y: d.y - 2, type: 'dying', obj: d });
+    for (const m of this.militia) drawList.push({ y: m.y, type: 'militia', obj: m });
+    for (const t of this.towers) {
+      drawList.push({ y: t.homeY - 1, type: 'tower', obj: t });
+      if (t.role === 'vanguard') {
+        for (const s of t.soldiers || []) {
+          drawList.push({ y: s.y, type: 'soldier', obj: s });
+        }
+      }
+    }
+    if (this.hero) drawList.push({ y: this.hero.y, type: 'hero', obj: this.hero });
+    for (const e of this.enemies) drawList.push({ y: e.y + (e.def.flying ? 12 : 0), type: 'enemy', obj: e });
     drawList.sort((a, b) => a.y - b.y);
 
     for (const item of drawList) {
       if (item.type === 'granary') this.drawGranary(ctx, item.obj);
       else if (item.type === 'summon') this.drawSummon(ctx, item.obj);
+      else if (item.type === 'dying') this.drawDyingEnemy(ctx, item.obj);
+      else if (item.type === 'militia') this.drawMilitia(ctx, item.obj);
+      else if (item.type === 'soldier') this.drawSoldier(ctx, item.obj);
+      else if (item.type === 'hero') this.drawHero(ctx, item.obj);
       else if (item.type === 'enemy') this.drawEnemy(ctx, item.obj);
       else this.drawTower(ctx, item.obj);
     }
@@ -3047,18 +4565,42 @@ export class GameEngine {
     // Foreground VFX + calligraphies
     this.vfx.drawForeground(ctx);
 
-    // Stratagem targeting reticle
+    // Stratagem / hero-move targeting reticle
     if (this.aimingStratagem) {
       const s = this.stratagems[this.aimingStratagem];
       ctx.save();
       ctx.translate(this.pointerX, this.pointerY);
-      ctx.fillStyle = this.aimingStratagem === 'fire' ? 'rgba(249,115,22,0.18)' : 'rgba(253,224,71,0.18)';
-      ctx.strokeStyle = this.aimingStratagem === 'fire' ? '#fb923c' : '#fde047';
+      ctx.fillStyle = this.aimingStratagem === 'fire'
+        ? 'rgba(249,115,22,0.18)'
+        : this.aimingStratagem === 'reinforce'
+          ? 'rgba(104,211,145,0.20)'
+          : 'rgba(253,224,71,0.18)';
+      ctx.strokeStyle = this.aimingStratagem === 'fire'
+        ? '#fb923c'
+        : this.aimingStratagem === 'reinforce'
+          ? '#68d391'
+          : '#fde047';
       ctx.lineWidth = 2.5;
       ctx.setLineDash?.([8, 5]);
       ctx.beginPath();
       ctx.arc(0, 0, s.radius, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else if (this.aimingHeroMove) {
+      const pulse = 26 + Math.sin(this.time * 10) * 5;
+      ctx.save();
+      ctx.translate(this.pointerX, this.pointerY);
+      ctx.strokeStyle = '#68d391';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, pulse, pulse * 0.48, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.setLineDash?.([6, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -3198,8 +4740,56 @@ export class GameEngine {
     ctx.restore();
   }
 
+  drawInteractables(ctx) {
+    for (const it of this.interactables) {
+      const ready = it.cd <= 0;
+      const pulse = ready ? 1 + Math.sin(this.time * 4.5 + it.px) * 0.06 : 1;
+      ctx.save();
+      ctx.translate(it.px, it.py);
+      ctx.scale(pulse, pulse);
+
+      // Parchment seal disc
+      ctx.fillStyle = ready ? 'rgba(180, 83, 9, 0.85)' : 'rgba(41, 37, 36, 0.72)';
+      ctx.strokeStyle = ready ? '#fde047' : '#78716c';
+      ctx.lineWidth = ready ? 3 : 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Radial cooldown sweep
+      if (!ready) {
+        const pct = clamp(it.cd / Math.max(1, it.maxCd), 0, 1);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.56)';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, 23, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.font = '700 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.globalAlpha = ready ? 1 : 0.55;
+      ctx.fillText(it.icon || '⚡', 0, 1);
+
+      ctx.globalAlpha = 1;
+      ctx.font = '700 13px "Noto Serif TC", sans-serif';
+      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+      ctx.lineWidth = 3.2;
+      const tag = ready ? it.name : `${Math.ceil(it.cd)}s`;
+      ctx.strokeText(tag, 0, 34);
+      ctx.fillStyle = ready ? '#fef08a' : '#cbd5e1';
+      ctx.fillText(tag, 0, 34);
+      ctx.restore();
+    }
+  }
+
   drawSpawnGateFlags(ctx) {
     if (!this.canCallEarlyWave() || !this.map?.paths?.length) return;
+    const nextWave = this.waves[this.waveIndex + 1] || null;
+    const hasAir = Boolean(nextWave?.preview?.some((p) => p.type === 'sky_scout'));
     const seen = new Set();
     for (const path of this.map.paths) {
       const start = path[0];
@@ -3230,6 +4820,11 @@ export class GameEngine {
       ctx.strokeText(label, 0, 1);
       ctx.fillStyle = '#fffbeb';
       ctx.fillText(label, 0, 1);
+
+      if (hasAir) {
+        ctx.font = '700 15px sans-serif';
+        ctx.fillText('🪁', 22, -22);
+      }
       ctx.restore();
     }
   }
@@ -3238,7 +4833,7 @@ export class GameEngine {
     const activeId = this.rallyingSlotId || this.selectedSlotId;
     if (!activeId) return;
     const t = this.getTowerAtSlot(activeId);
-    if (!t || t.gen.role !== 'vanguard') return;
+    if (!t || t.role !== 'vanguard') return;
 
     const st = this.getEffectiveStats(t);
     // Dashed leash circle when placing
@@ -3469,125 +5064,145 @@ export class GameEngine {
   }
 
   drawTower(ctx, t) {
-    const f = FACTIONS[t.gen.faction];
-    const ready = t.rage >= t.gen.maxRage;
-    const isVanguard = t.gen.role === 'vanguard';
-    const respawning = isVanguard && t.respawnTimer > 0;
+    const isPromoted = Boolean(t.gen && t.level >= 3);
+    const f = isPromoted ? FACTIONS[t.gen.faction] : null;
+    const ready = isPromoted && t.rage >= t.gen.maxRage;
+    const isVanguard = t.role === 'vanguard';
     const stats = this.getEffectiveStats(t);
+    const trimColor = isPromoted ? f.light : (t.baseDef?.color || '#fde047');
 
-    // Pedestal always rendered at home slot
-    ctx.save();
-    ctx.translate(t.homeX, t.homeY + 10);
-    ctx.fillStyle = ready ? 'rgba(250, 204, 21, 0.34)' : f.bg;
-    ctx.strokeStyle = ready ? '#fde047' : stats.loneWolfActive ? '#c084fc' : f.ring;
-    ctx.lineWidth = ready ? 4 : 3;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 40 + (ready ? Math.sin(this.time * 9) * 4 : 0), 23, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    // Pedestal / Lv.1-2 fortified base structure rendered at home slot
+    rigSystem.drawBaseTowerStructure(ctx, {
+      x: t.homeX,
+      y: t.homeY + 8,
+      role: t.role,
+      level: t.level,
+      time: this.time,
+      facing: t.facing,
+      attackProgress: t.attackAnim > 0 ? clamp(1 - t.attackAnim / 0.45, 0, 1) : 0,
+      doorOpen: t.doorOpen || 0,
+      factionColor: trimColor,
+      accentColor: ready ? '#fde047' : stats.loneWolfActive ? '#c084fc' : null,
+    });
 
-    // Respawn recovery arc
-    if (respawning) {
-      const pct = 1 - t.respawnTimer / Math.max(1, t.respawnTotal);
+    // Subtle glowing ring on pedestal when promoted general ultimate is ready
+    if (ready && t.sealedClicks <= 0) {
+      ctx.save();
+      ctx.translate(t.homeX, t.homeY + 10);
       ctx.strokeStyle = '#fde047';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(0, -13, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
-      ctx.stroke();
-      ctx.font = '700 16px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.strokeStyle = 'rgba(0,0,0,0.88)';
-      ctx.lineWidth = 3.5;
-      ctx.strokeText(`${Math.ceil(t.respawnTimer)}s`, 0, -8);
-      ctx.fillStyle = '#fef08a';
-      ctx.fillText(`${Math.ceil(t.respawnTimer)}s`, 0, -8);
-    }
-    ctx.restore();
-
-    const bob = Math.sin(this.time * 2.8 + t.bobSeed) * 2.6;
-    const lunge = Math.sin(t.anim * Math.PI) * 16;
-    const drawX = (respawning ? t.homeX : t.x) + t.animDirX * lunge;
-    const drawY = (respawning ? t.homeY : t.y) + t.animDirY * (lunge * 0.45) + bob;
-    const scaleX = 1 + Math.sin(t.anim * Math.PI) * 0.12;
-    const scaleY = 1 - Math.sin(t.anim * Math.PI) * 0.08;
-
-    ctx.save();
-    // Vanguard live HP ring / shield bubble
-    if (isVanguard && !respawning && t.shield > 0) {
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
       ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.arc(drawX, drawY - 24, 47, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 44 + Math.sin(this.time * 9) * 4, 21, 0, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.restore();
     }
 
-    const img = this.getImage(t.gen.img);
-    const sz = 102 + (t.level - 1) * 10;
-    ctx.save();
-    ctx.translate(drawX, drawY + 14);
-    if (respawning) ctx.globalAlpha = 0.35;
-    if (ready && !respawning) {
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 18;
-    }
-    ctx.scale(t.facing * scaleX, scaleY);
-    if (img && img.complete && img.naturalWidth > 0) {
-      ctx.drawImage(img, -sz / 2, -sz * 0.88, sz, sz);
-    } else {
-      ctx.fillStyle = f.color;
-      ctx.beginPath();
-      ctx.arc(0, -36, 29, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
+    // For Lv.3-4 non-vanguard towers, render the General standing atop the pedestal via rigSystem
+    const sz = isPromoted ? (t.level >= 4 ? 114 : 104) : 84;
+    if (isPromoted && !isVanguard) {
+      let state = 'idle';
+      if (t.ultAnim > 0) state = 'ult';
+      else if (t.skillAnim > 0) state = 'skill';
+      else if (t.attackAnim > 0) state = 'attack';
+      else if (t.hurtAnim > 0) state = 'hurt';
 
-    // Vanguard HP bar above sprite
-    if (isVanguard && !respawning) {
-      const hbw = 64;
-      const hbh = 8;
-      const hbx = drawX - hbw / 2;
-      const hby = drawY - sz * 0.84;
-      ctx.fillStyle = 'rgba(0,0,0,0.8)';
-      ctx.fillRect(hbx - 1.5, hby - 1.5, hbw + 3, hbh + 3);
-      const hpPct = clamp(t.hp / Math.max(1, t.maxHp), 0, 1);
-      ctx.fillStyle = hpPct > 0.5 ? '#22c55e' : hpPct > 0.25 ? '#f59e0b' : '#ef4444';
-      ctx.fillRect(hbx, hby, hbw * hpPct, hbh);
-      if (t.shield > 0) {
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillRect(hbx, hby - 4.5, hbw * clamp(t.shield / Math.max(1, t.maxHp), 0, 1), 3.5);
+      const img = this.getImage(t.gen.img);
+      ctx.save();
+      if (ready && t.sealedClicks <= 0) {
+        ctx.shadowColor = '#facc15';
+        ctx.shadowBlur = 16;
       }
+      rigSystem.drawRiggedSprite(ctx, img, t.gen.img, {
+        x: t.homeX,
+        y: t.homeY + 6,
+        size: sz,
+        facing: t.facing,
+        state,
+        time: this.time,
+        seed: t.bobSeed,
+        attackProgress: t.attackAnim > 0 ? clamp(1 - t.attackAnim / 0.45, 0, 1) : 0,
+        skillProgress: t.skillAnim > 0 ? clamp(1 - t.skillAnim / 0.65, 0, 1) : 0,
+        ultProgress: t.ultAnim > 0 ? clamp(1 - t.ultAnim / 0.85, 0, 1) : 0,
+        hurtProgress: t.hurtAnim > 0 ? clamp(1 - t.hurtAnim / 0.25, 0, 1) : 0,
+        factionColor: f.light,
+        role: t.role,
+      });
+      ctx.restore();
+    }
+
+    // For promoted vanguard, show respawn ring on barracks door when General lead is down
+    if (isPromoted && isVanguard && t.soldiers?.[0]?.respawnTimer > 0) {
+      const lead = t.soldiers[0];
+      const pct = 1 - lead.respawnTimer / Math.max(1, lead.respawnTotal || 8);
+      ctx.save();
+      ctx.translate(t.homeX, t.homeY - 12);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+      ctx.stroke();
+      ctx.font = '700 15px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+      ctx.lineWidth = 3.2;
+      ctx.strokeText(`${Math.ceil(lead.respawnTimer)}s`, 0, 5);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(`${Math.ceil(lead.respawnTimer)}s`, 0, 5);
+      ctx.restore();
     }
 
     // Level stars & branch badge
     const starText = '★'.repeat(t.level) + (t.branchId ? t.branchId : '');
+    ctx.save();
     ctx.font = '700 15px "Microsoft JhengHei", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = t.branchId ? '#fef08a' : '#fde047';
+    ctx.fillStyle = t.branchId ? '#fef08a' : isPromoted ? '#fde047' : '#e7e5e4';
     ctx.strokeStyle = 'rgba(0,0,0,0.9)';
     ctx.lineWidth = 3.5;
     ctx.strokeText(starText, t.homeX, t.homeY + 28);
     ctx.fillText(starText, t.homeX, t.homeY + 28);
 
-    // Rage bar
-    const bw = 64;
-    const bh = 8;
-    const bx = t.homeX - bw / 2;
-    const by = t.homeY + 33;
-    ctx.fillStyle = 'rgba(15, 12, 10, 0.82)';
-    ctx.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
-    const pct = Math.min(1, t.rage / t.gen.maxRage);
-    ctx.fillStyle = ready ? '#facc15' : f.light;
-    ctx.fillRect(bx, by, bw * pct, bh);
-
-    if (ready && !respawning && t.sealedClicks <= 0) {
-      ctx.font = '700 16px "Noto Serif TC", sans-serif';
-      ctx.fillStyle = '#fef08a';
-      ctx.strokeStyle = 'rgba(120, 20, 10, 0.92)';
-      ctx.lineWidth = 3.8;
-      const py = drawY - sz * 0.86 - Math.abs(Math.sin(this.time * 6)) * 6 - (isVanguard ? 12 : 2);
-      ctx.strokeText('無雙', drawX, py);
-      ctx.fillText('無雙', drawX, py);
+    // Alive soldiers label for Lv.1-2 barracks
+    if (isVanguard && !isPromoted) {
+      const alive = t.aliveSoldiers ?? (t.soldiers?.filter((s) => s.respawnTimer <= 0 && s.hp > 0).length || 0);
+      ctx.font = '700 13px "Noto Serif TC", sans-serif';
+      ctx.strokeText(`親兵 ${alive}/3`, t.homeX, t.homeY + 44);
+      ctx.fillStyle = '#86efac';
+      ctx.fillText(`親兵 ${alive}/3`, t.homeX, t.homeY + 44);
     }
+
+    // Rage bar & auto-skill glint (promoted Lv.3-4 generals only)
+    if (isPromoted) {
+      const bw = 64;
+      const bh = 8;
+      const bx = t.homeX - bw / 2;
+      const by = t.homeY + 33;
+      ctx.fillStyle = 'rgba(15, 12, 10, 0.82)';
+      ctx.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
+      const pct = Math.min(1, t.rage / t.gen.maxRage);
+      ctx.fillStyle = ready ? '#facc15' : f.light;
+      ctx.fillRect(bx, by, bw * pct, bh);
+
+      if (t.autoSkill && t.autoSkillTimer > 0 && t.autoSkillTimer < 0.8 && t.sealedClicks <= 0) {
+        ctx.strokeStyle = 'rgba(254, 240, 138, 0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(t.homeX, t.homeY - 26, 36 + Math.sin(this.time * 18) * 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      if (ready && (!isVanguard || t.respawnTimer <= 0) && t.sealedClicks <= 0) {
+        ctx.font = '700 16px "Noto Serif TC", sans-serif';
+        ctx.fillStyle = '#fef08a';
+        ctx.strokeStyle = 'rgba(120, 20, 10, 0.92)';
+        ctx.lineWidth = 3.8;
+        const ux = isVanguard ? t.x : t.homeX;
+        const uy = (isVanguard ? t.y : t.homeY) - sz * 0.86 - Math.abs(Math.sin(this.time * 6)) * 6 - (isVanguard ? 12 : 2);
+        ctx.strokeText('無雙', ux, uy);
+        ctx.fillText('無雙', ux, uy);
+      }
+    }
+    ctx.restore();
 
     // Boss Seal overlay (rock / dark fog)
     if (t.sealedClicks > 0) {
@@ -3624,24 +5239,235 @@ export class GameEngine {
       ctx.fillText(`點擊解封 ×${t.sealedClicks}`, 0, -52);
       ctx.restore();
     }
+  }
 
-    // Bridge buff badge
-    if (stats.onBridge && !respawning) {
+  drawSoldier(ctx, s) {
+    if (!s || s.respawnTimer > 0 || s.hp <= 0) return;
+    const t = s.tower;
+    const fColor = t?.gen ? (FACTIONS[t.gen.faction]?.light || '#fde047') : '#38a169';
+
+    if (s.shield > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.82)';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y - (s.isGeneral ? 32 : 20), s.isGeneral ? 44 : 26, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (s.isGeneral && t?.gen) {
+      const sz = t.level >= 4 ? 104 : 94;
+      const img = this.getImage(t.gen.img);
+      rigSystem.drawRiggedSprite(ctx, img, t.gen.img, {
+        x: s.x,
+        y: s.y,
+        size: sz,
+        facing: s.facing,
+        state: s.state || 'idle',
+        time: this.time,
+        seed: s.seed,
+        attackProgress: s.attackAnim > 0 ? clamp(1 - s.attackAnim / 0.45, 0, 1) : 0,
+        skillProgress: s.skillAnim > 0 ? clamp(1 - s.skillAnim / 0.65, 0, 1) : 0,
+        ultProgress: s.ultAnim > 0 ? clamp(1 - s.ultAnim / 0.85, 0, 1) : 0,
+        hurtProgress: s.hurtAnim > 0 ? clamp(1 - s.hurtAnim / 0.24, 0, 1) : 0,
+        factionColor: fColor,
+        role: 'vanguard',
+      });
+
+      const hbw = 62;
+      const hbh = 7.5;
+      const hbx = s.x - hbw / 2;
+      const hby = s.y - sz * 0.88;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.8)';
+      ctx.fillRect(hbx - 1.5, hby - 1.5, hbw + 3, hbh + 3);
+      const hpPct = clamp(s.hp / Math.max(1, s.maxHp), 0, 1);
+      ctx.fillStyle = hpPct > 0.5 ? '#22c55e' : hpPct > 0.25 ? '#f59e0b' : '#ef4444';
+      ctx.fillRect(hbx, hby, hbw * hpPct, hbh);
+      if (s.shield > 0) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(hbx, hby - 4, hbw * clamp(s.shield / Math.max(1, s.maxHp), 0, 1), 3);
+      }
+      if (this.isPointInBridgeZone(t.rallyX, t.rallyY) || this.isPointInBridgeZone(t.homeX, t.homeY)) {
+        ctx.font = '700 13px "Noto Serif TC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(0,0,0,0.9)';
+        ctx.lineWidth = 3.2;
+        ctx.strokeText('橋隘', s.x, s.y + 18);
+        ctx.fillStyle = '#fde047';
+        ctx.fillText('橋隘', s.x, s.y + 18);
+      }
+      ctx.restore();
+    } else {
+      rigSystem.drawSoldierPuppet(ctx, {
+        x: s.x,
+        y: s.y,
+        size: s.kind === 'retinue' ? 48 : 44,
+        kind: s.kind || 'barracks',
+        tier: t?.level || 1,
+        factionColor: fColor,
+        facing: s.facing,
+        state: s.state || 'idle',
+        time: this.time,
+        seed: s.seed,
+        attackProgress: s.attackAnim > 0 ? clamp(1 - s.attackAnim / 0.45, 0, 1) : 0,
+        hurtProgress: s.hurtAnim > 0 ? clamp(1 - s.hurtAnim / 0.24, 0, 1) : 0,
+        hpPct: clamp(s.hp / Math.max(1, s.maxHp), 0, 1),
+        showHpBar: true,
+      });
+    }
+  }
+
+  drawMilitia(ctx, m) {
+    if (!m || m.hp <= 0 || m.lifeTimer <= 0) return;
+    rigSystem.drawSoldierPuppet(ctx, {
+      x: m.x,
+      y: m.y,
+      size: 42,
+      kind: 'militia',
+      tier: 2,
+      factionColor: '#86efac',
+      facing: m.facing,
+      state: m.state || 'idle',
+      time: this.time,
+      seed: m.seed,
+      attackProgress: m.attackAnim > 0 ? clamp(1 - m.attackAnim / 0.42, 0, 1) : 0,
+      hurtProgress: m.hurtAnim > 0 ? clamp(1 - m.hurtAnim / 0.22, 0, 1) : 0,
+      hpPct: clamp(m.hp / Math.max(1, m.maxHp), 0, 1),
+      showHpBar: true,
+    });
+    // Tiny lifetime bar underneath feet
+    const lw = 28;
+    const lp = clamp(m.lifeTimer / Math.max(1, m.maxLife || 18), 0, 1);
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(m.x - lw / 2, m.y + 4, lw, 3);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(m.x - lw / 2, m.y + 4, lw * lp, 3);
+    ctx.restore();
+  }
+
+  drawHero(ctx, h) {
+    if (!h) return;
+    const f = FACTIONS[h.gen.faction] || FACTIONS.shu;
+    if (h.respawnTimer > 0) {
+      const pct = 1 - h.respawnTimer / Math.max(1, h.respawnTotal || 14);
+      ctx.save();
+      ctx.translate(h.targetX, h.targetY);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.arc(0, -14, 24, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+      ctx.stroke();
       ctx.font = '700 14px "Noto Serif TC", sans-serif';
       ctx.textAlign = 'center';
       ctx.strokeStyle = 'rgba(0,0,0,0.9)';
-      ctx.lineWidth = 3.5;
-      ctx.strokeText('橋隘', drawX, drawY + 26);
-      ctx.fillStyle = '#fde047';
-      ctx.fillText('橋隘', drawX, drawY + 26);
+      ctx.lineWidth = 3.2;
+      ctx.strokeText(`主將 ${Math.ceil(h.respawnTimer)}s`, 0, -9);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillText(`主將 ${Math.ceil(h.respawnTimer)}s`, 0, -9);
+      ctx.restore();
+      return;
     }
+
+    // Golden crown aura ring under field hero feet
+    ctx.save();
+    ctx.translate(h.x, h.y + 4);
+    ctx.strokeStyle = this.aimingHeroMove ? '#68d391' : '#fde047';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 34 + Math.sin(this.time * 6) * 3, 15, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(253, 224, 71, 0.16)';
+    ctx.fill();
     ctx.restore();
+
+    if (h.shield > 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(h.x, h.y - 38, 48, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const sz = 104;
+    const img = this.getImage(h.gen.img);
+    rigSystem.drawRiggedSprite(ctx, img, h.gen.img, {
+      x: h.x,
+      y: h.y,
+      size: sz,
+      facing: h.facing,
+      state: h.animState || 'idle',
+      time: this.time,
+      seed: h.seed,
+      speedRatio: 1.25,
+      attackProgress: h.attackAnim > 0 ? clamp(1 - h.attackAnim / 0.45, 0, 1) : 0,
+      skillProgress: h.skillAnim > 0 ? clamp(1 - h.skillAnim / 0.65, 0, 1) : 0,
+      ultProgress: h.ultAnim > 0 ? clamp(1 - h.ultAnim / 0.85, 0, 1) : 0,
+      hurtProgress: h.hurtAnim > 0 ? clamp(1 - h.hurtAnim / 0.25, 0, 1) : 0,
+      factionColor: f.light,
+      role: h.gen.role,
+    });
+
+    // Hero HP bar + level badge
+    const hbw = 66;
+    const hbh = 8;
+    const hbx = h.x - hbw / 2;
+    const hby = h.y - sz * 0.90;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.82)';
+    ctx.fillRect(hbx - 1.5, hby - 1.5, hbw + 3, hbh + 3);
+    const hpPct = clamp(h.hp / Math.max(1, h.maxHp), 0, 1);
+    ctx.fillStyle = hpPct > 0.5 ? '#22c55e' : hpPct > 0.25 ? '#f59e0b' : '#ef4444';
+    ctx.fillRect(hbx, hby, hbw * hpPct, hbh);
+    if (h.shield > 0) {
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(hbx, hby - 4, hbw * clamp(h.shield / Math.max(1, h.maxHp), 0, 1), 3);
+    }
+    ctx.font = '700 13px "Noto Serif TC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.strokeStyle = 'rgba(0,0,0,0.92)';
+    ctx.lineWidth = 3.2;
+    ctx.strokeText(`👑Lv.${h.level} ${h.gen.name}`, h.x, hby - 6);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText(`👑Lv.${h.level} ${h.gen.name}`, h.x, hby - 6);
+    ctx.restore();
+  }
+
+  drawDyingEnemy(ctx, d) {
+    const img = this.getImage(d.img);
+    const sz = 70 * (d.scale || 1);
+    const prog = clamp(d.timer / Math.max(0.05, d.maxTimer || 0.52), 0, 1);
+    rigSystem.drawRiggedSprite(ctx, img, d.img, {
+      x: d.x,
+      y: d.y,
+      size: sz,
+      facing: d.facing || 1,
+      state: 'die',
+      time: this.time,
+      seed: d.seed || 0,
+      deathProgress: prog,
+      airOffset: d.airOffset ? d.airOffset * (1 - prog) : 0,
+      factionColor: d.def?.boss ? '#ef4444' : '#d6d3d1',
+    });
   }
 
   drawEnemy(ctx, e) {
     const def = e.def;
-    const bob = e.freezeTimer > 0 ? 0 : Math.abs(Math.sin(this.time * (def.isCav ? 11 : 7) + e.bobSeed)) * 4;
     const sz = 70 * (def.scale || 1);
+    const baseAir = def.flying ? 38 + Math.sin(this.time * 4 + e.bobSeed) * 4 : 0;
+    const vaultLift = e.vaultTimer > 0 ? Math.sin(clamp(1 - e.vaultTimer / 0.45, 0, 1) * Math.PI) * 42 : 0;
+    const airOffset = baseAir + vaultLift;
+
+    let state = 'run';
+    if (e.freezeTimer > 0 || e.stunTimer > 0) state = 'idle';
+    else if (e.vaultTimer > 0) state = 'ult';
+    else if (e.attackAnim > 0) state = 'attack';
+    else if (e.hitFlash > 0) state = 'hurt';
+    else if (e.blockedBy || e.shooting) state = 'idle';
 
     ctx.save();
     if (def.boss) {
@@ -3666,43 +5492,54 @@ export class GameEngine {
       ctx.restore();
     }
 
+    let filter = '';
+    if (e.hitFlash > 0) filter = 'brightness(1.7)';
+    else if (e.charmTimer > 0) filter = 'hue-rotate(285deg) saturate(1.4)';
+    else if (e.freezeTimer > 0) filter = 'hue-rotate(165deg) brightness(1.25)';
+    else if (e.slowTimer > 0) filter = 'hue-rotate(15deg) saturate(0.85)';
+
+    if (def.flying) {
+      rigSystem.drawAirborneGear(ctx, {
+        x: e.x,
+        y: e.y - airOffset,
+        size: sz,
+        time: this.time,
+        seed: e.bobSeed,
+      });
+    }
+
+    const img = this.getImage(def.img);
+    rigSystem.drawRiggedSprite(ctx, img, def.img, {
+      x: e.x,
+      y: e.y,
+      size: sz,
+      facing: e.facing,
+      state,
+      time: this.time,
+      seed: e.bobSeed,
+      speedRatio: clamp((e.baseSpeed || 60) / 65, 0.6, 1.8),
+      attackProgress: e.attackAnim > 0 ? clamp(1 - e.attackAnim / 0.45, 0, 1) : 0,
+      ultProgress: e.vaultTimer > 0 ? clamp(1 - e.vaultTimer / 0.45, 0, 1) : 0,
+      hurtProgress: e.hitFlash > 0 ? 0.5 : 0,
+      airOffset,
+      filter,
+      factionColor: def.boss ? '#ef4444' : '#fde047',
+    });
+
     // Shield bubble (boss_xiahou_dun / boss_cao_cao)
     if (e.shield > 0) {
       ctx.save();
       ctx.strokeStyle = 'rgba(147, 197, 253, 0.85)';
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(e.x, e.y - sz * 0.38, sz * 0.5, 0, Math.PI * 2);
+      ctx.arc(e.x, e.y - airOffset - sz * 0.38, sz * 0.5, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.beginPath();
-    ctx.ellipse(e.x, e.y + 6, sz * 0.28, sz * 0.11, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    const img = this.getImage(def.img);
-    ctx.save();
-    ctx.translate(e.x, e.y + 7 - bob);
-    ctx.scale(e.facing === 1 ? -1 : 1, 1);
-    if (e.hitFlash > 0) ctx.filter = 'brightness(1.7)';
-    else if (e.charmTimer > 0) ctx.filter = 'hue-rotate(285deg) saturate(1.4)';
-    else if (e.freezeTimer > 0) ctx.filter = 'hue-rotate(165deg) brightness(1.25)';
-    else if (e.slowTimer > 0) ctx.filter = 'hue-rotate(15deg) saturate(0.85)';
-    if (img && img.complete && img.naturalWidth > 0) {
-      ctx.drawImage(img, -sz / 2, -sz * 0.88, sz, sz);
-    } else {
-      ctx.fillStyle = def.boss ? '#b91c1c' : '#78716c';
-      ctx.beginPath();
-      ctx.arc(0, -24, 21, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
     // Status icon strip above HP bar
     const badges = [];
+    if (def.flying) badges.push('🪁');
     if (e.burnTimer > 0) badges.push('🔥');
     if (e.poisonTimer > 0) badges.push('☠');
     if (e.freezeTimer > 0) badges.push('❄');
@@ -3714,7 +5551,7 @@ export class GameEngine {
     const bw = def.boss ? 110 : 52;
     const bh = def.boss ? 10 : 7;
     const bx = e.x - bw / 2;
-    const by = e.y - sz * 0.88;
+    const by = e.y - airOffset - sz * 0.88;
     ctx.fillStyle = 'rgba(0,0,0,0.8)';
     ctx.fillRect(bx - 1.5, by - 1.5, bw + 3, bh + 3);
     const pct = Math.max(0, e.hp / e.maxHp);
@@ -3790,6 +5627,27 @@ export class GameEngine {
         ctx.beginPath();
         ctx.arc(2, 0, 3.6, 0, Math.PI * 2);
         ctx.fill();
+      } else if (p.style === 'javelin') {
+        ctx.strokeStyle = '#713f12';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-20, 0);
+        ctx.lineTo(10, 0);
+        ctx.stroke();
+        ctx.strokeStyle = '#22c55e';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(4, -3);
+        ctx.lineTo(9, 0);
+        ctx.lineTo(4, 3);
+        ctx.stroke();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.beginPath();
+        ctx.moveTo(18, 0);
+        ctx.lineTo(8, -4);
+        ctx.lineTo(8, 4);
+        ctx.closePath();
+        ctx.fill();
       } else if (p.style?.startsWith('arrow')) {
         ctx.strokeStyle = p.color;
         ctx.lineWidth = 3.2;
@@ -3839,10 +5697,13 @@ export class GameEngine {
       const sy = s.y * BASE_H;
       if (Math.hypot(x - sx, y - sy) <= 46) return s;
     }
-    // Also allow clicking live vanguard body on road!
+    // Also allow clicking live barracks soldiers on road!
     for (const t of this.towers) {
-      if (t.gen.role === 'vanguard' && t.respawnTimer <= 0 && Math.hypot(x - t.x, y - t.y) <= 44) {
-        return this.map?.slots.find((s) => s.id === t.slotId) || null;
+      if (t.role !== 'vanguard') continue;
+      for (const sol of t.soldiers || []) {
+        if (sol.respawnTimer <= 0 && sol.hp > 0 && Math.hypot(x - sol.x, y - sol.y) <= 32) {
+          return this.map?.slots.find((s) => s.id === t.slotId) || null;
+        }
       }
     }
     return null;
@@ -3862,6 +5723,14 @@ export class GameEngine {
   bindPointerEvents() {
     if (!this.canvas?.addEventListener) return;
 
+    this.canvas.addEventListener('contextmenu', (evt) => {
+      evt.preventDefault();
+      if (!this.running || !this.map || !this.hero) return;
+      audio.unlock();
+      const pt = this.toBaseCoords(evt);
+      this.commandHeroMove(pt.x, pt.y);
+    });
+
     this.canvas.addEventListener('pointermove', (evt) => {
       if (!this.running || !this.map) return;
       const pt = this.toBaseCoords(evt);
@@ -3870,13 +5739,25 @@ export class GameEngine {
       const s = this.findSlotAt(pt.x, pt.y);
       this.hoveredSlotId = s ? s.id : null;
       const onGate = this.findSpawnGateAt(pt.x, pt.y);
-      this.canvas.style.cursor = this.aimingStratagem || this.rallyingSlotId ? 'crosshair' : s || onGate ? 'pointer' : 'default';
+      const onInt = Boolean(this.findInteractableAt(pt.x, pt.y));
+      const onHero = Boolean(this.hero && this.hero.respawnTimer <= 0 && Math.hypot(pt.x - this.hero.x, pt.y - (this.hero.y - 24)) <= 36);
+      this.canvas.style.cursor =
+        this.aimingStratagem || this.rallyingSlotId || this.aimingHeroMove
+          ? 'crosshair'
+          : s || onGate || onInt || onHero
+            ? 'pointer'
+            : 'default';
     });
 
     this.canvas.addEventListener('pointerdown', (evt) => {
-      if (!this.running || !this.map) return;
+      if (!this.running || !this.map || evt.button === 2) return;
       audio.unlock();
       const pt = this.toBaseCoords(evt);
+
+      if (this.aimingHeroMove) {
+        this.commandHeroMove(pt.x, pt.y);
+        return;
+      }
 
       if (this.aimingStratagem) {
         this.castStratagemAt(this.aimingStratagem, pt.x, pt.y);
@@ -3888,8 +5769,19 @@ export class GameEngine {
         return;
       }
 
+      const interactable = this.findInteractableAt(pt.x, pt.y);
+      if (interactable) {
+        this.triggerInteractable(interactable.id);
+        return;
+      }
+
       if (this.findSpawnGateAt(pt.x, pt.y)) {
         this.startNextWaveEarly();
+        return;
+      }
+
+      if (this.hero && this.hero.respawnTimer <= 0 && Math.hypot(pt.x - this.hero.x, pt.y - (this.hero.y - 24)) <= 36) {
+        this.startHeroMoveMode();
         return;
       }
 
@@ -3907,7 +5799,7 @@ export class GameEngine {
           this.unsealTowerClick(slot.id);
           return;
         }
-        if (existing.rage >= existing.gen.maxRage && existing.respawnTimer <= 0 && pt.y < (existing.y - 24)) {
+        if (existing.gen && existing.level >= 3 && existing.rage >= existing.gen.maxRage && existing.respawnTimer <= 0 && pt.y < (existing.y - 24)) {
           this.triggerUltimate(slot.id);
           return;
         }
@@ -3952,28 +5844,63 @@ export class GameEngine {
       bonds: this.bonds.badges,
       stratagems: this.stratagems,
       aiming: this.aimingStratagem,
+      aimingHeroMove: this.aimingHeroMove,
       rallyingSlotId: this.rallyingSlotId,
       score: this.score,
       decreePending: this.decreePending,
-      deployedTowers: this.towers.map((t) => ({
-        slotId: t.slotId,
-        id: t.gen.id,
-        name: t.gen.name,
-        img: t.gen.img,
-        role: t.gen.role,
-        level: t.level,
-        hp: Math.round(t.hp),
-        maxHp: Math.round(t.maxHp),
-        shield: Math.round(t.shield || 0),
-        rage: Math.round(t.rage),
-        maxRage: t.gen.maxRage,
-        respawnTimer: Math.max(0, Math.ceil(t.respawnTimer || 0)),
-        sealedClicks: t.sealedClicks || 0,
-        kills: t.kills || 0,
-        targetMode: t.targetMode || 'first',
-        branchId: t.branchId || null,
-        branchName: t.branch?.name || null,
-        treasureId: this.saveState?.equippedTreasures?.[t.gen.id] || null,
+      allTowerCount: this.towers.length,
+      hero: this.hero
+        ? {
+            id: this.hero.gen.id,
+            name: this.hero.gen.name,
+            img: this.hero.gen.img,
+            faction: this.hero.gen.faction,
+            role: this.hero.gen.role,
+            level: this.hero.level,
+            xp: Math.floor(this.hero.xp),
+            nextXp: this.hero.nextXp,
+            hp: Math.round(this.hero.hp),
+            maxHp: Math.round(this.hero.maxHp),
+            respawnTimer: Math.max(0, Math.ceil(this.hero.respawnTimer || 0)),
+            skillCd: Math.max(0, Number((this.hero.skillCd || 0).toFixed(1))),
+            skillMaxCd: this.hero.skillMaxCd,
+            ultCd: Math.max(0, Number((this.hero.ultCd || 0).toFixed(1))),
+            ultMaxCd: this.hero.ultMaxCd,
+            ultName: this.hero.gen.ultName,
+            moving: this.hero.moving,
+          }
+        : null,
+      deployedTowers: this.towers
+        .filter((t) => t.gen && t.level >= 3)
+        .map((t) => ({
+          slotId: t.slotId,
+          id: t.gen.id,
+          name: t.gen.name,
+          img: t.gen.img,
+          role: t.gen.role,
+          level: t.level,
+          hp: Math.round(t.hp),
+          maxHp: Math.round(t.maxHp),
+          shield: Math.round(t.shield || 0),
+          rage: Math.round(t.rage),
+          maxRage: t.gen.maxRage,
+          respawnTimer: Math.max(0, Math.ceil(t.respawnTimer || 0)),
+          sealedClicks: t.sealedClicks || 0,
+          kills: t.kills || 0,
+          targetMode: t.targetMode || 'first',
+          branchId: t.branchId || null,
+          branchName: t.branch?.name || null,
+          autoSkillName: t.autoSkill?.name || null,
+          autoSkillCd: Math.max(0, Number((t.autoSkillTimer || 0).toFixed(1))),
+          autoSkillMaxCd: t.autoSkill?.cd || 0,
+          treasureId: this.saveState?.equippedTreasures?.[t.gen.id] || null,
+        })),
+      interactables: this.interactables.map((it) => ({
+        id: it.id,
+        name: it.name,
+        icon: it.icon,
+        cd: Math.ceil(it.cd),
+        maxCd: it.maxCd,
       })),
       activeDecrees: this.activeDecrees.map((d) => ({
         id: d.id,

@@ -371,6 +371,7 @@ function createDefaultState() {
     squad: [...STARTER_GENERALS],
     unlockedGenerals: [...STARTER_GENERALS],
     sandboxAllUnlocked: false,
+    heroId: 'zhao_yun',
     merit: 0,
     taixueLevels: {},
     ownedTreasures: [],
@@ -391,6 +392,12 @@ function normalizeState(raw) {
     for (const id of raw.unlockedGenerals) {
       if (GENERAL_MAP[id]) unlockedSet.add(id);
     }
+  }
+
+  const sandboxAllUnlocked = Boolean(raw.sandboxAllUnlocked);
+  let heroId = typeof raw.heroId === 'string' && GENERAL_MAP[raw.heroId] ? raw.heroId : 'zhao_yun';
+  if (!sandboxAllUnlocked && !unlockedSet.has(heroId)) {
+    heroId = unlockedSet.has('zhao_yun') ? 'zhao_yun' : ([...unlockedSet][0] || 'zhao_yun');
   }
 
   const squad = Array.isArray(raw.squad) && raw.squad.length > 0
@@ -425,7 +432,8 @@ function normalizeState(raw) {
   return {
     squad: squad.length > 0 ? squad : [...STARTER_GENERALS],
     unlockedGenerals: [...unlockedSet],
-    sandboxAllUnlocked: Boolean(raw.sandboxAllUnlocked),
+    sandboxAllUnlocked,
+    heroId,
     merit: Math.max(0, Math.floor(Number(raw.merit || 0))),
     taixueLevels,
     ownedTreasures,
@@ -478,6 +486,18 @@ export const SaveManager = {
     state.unlockedGenerals.push(id);
     this.save(state);
     return { ok: true, cost, state };
+  },
+
+  setHero(state, genId) {
+    if (!state || typeof state !== 'object') return { ok: false, reason: '存檔狀態異常', state };
+    if (!GENERAL_MAP[genId]) return { ok: false, reason: '查無此武將', state };
+    const unlocked = Array.isArray(state.unlockedGenerals) ? state.unlockedGenerals : STARTER_GENERALS;
+    if (!state.sandboxAllUnlocked && !unlocked.includes(genId)) {
+      return { ok: false, reason: '尚未招募此武將', state };
+    }
+    state.heroId = genId;
+    this.save(state);
+    return { ok: true, heroId: genId, state };
   },
 
   equipTreasure(state, genId, trId) {

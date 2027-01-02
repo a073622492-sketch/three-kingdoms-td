@@ -1,7 +1,14 @@
-// 主控制器 v2.1：全螢幕 F11、左巨型立繪鑑賞台、超寬部署台、穩定原地更新覺醒分支與武將速控列
+// 主控制器 v3.0：Kingdom Rush 四階兵塔晉升名將、親征主將、12 秒免費義兵、全角色骨骼動作預覽與穩定原地更新
 import { GENERALS, GENERAL_MAP, FACTIONS, ROLES, DEFAULT_SQUAD } from './data/generals.js';
 import { ENEMIES } from './data/enemies.js';
 import { NAMED_BONDS, COMBO_SKILLS, computeActiveBonds } from './data/bonds.js';
+import {
+  BASE_TOWERS,
+  BASE_TOWER_ORDER,
+  getPromotionCost,
+  getAwakeningCost,
+  resolveAutoSkillSpec,
+} from './data/towers.js';
 import {
   TAIXUE_NODES,
   TREASURES,
@@ -13,6 +20,7 @@ import {
 import { MAPS, DIFFICULTIES } from './maps/index.js';
 import { GameEngine } from './game.js';
 import { audio } from './audio.js';
+import { rigSystem } from './rig.js';
 
 const COVERS = [
   { id: 'yongwu',   name: '勇武', src: 'assets/titles/yongwu.webp' },
@@ -118,12 +126,21 @@ let lastHud = null;
 let lastWavePreviewKey = '';
 let lastBossWaveAlerted = -1;
 let lastDockSignature = '';
+let lastPromoGridKey = '';
 let lastBranchGridKey = '';
 let lastTowerStatsKey = '';
 let lastTowerLevelShown = null;
 let isWavePreviewCollapsed = false;
 let toastTimers = { boss: null, combo: null, info: null };
-let stratMaxCd = { fire: 22, bagua: 26, rally: 30 };
+let stratMaxCd = { reinforce: 12, fire: 22, bagua: 26, rally: 30 };
+
+// 鑑賞台骨骼動作即時預覽狀態
+let showcaseRigAction = 'idle';
+let rigPreviewRaf = null;
+let rigPreviewLastTs = 0;
+let rigPreviewTime = 0;
+let rigPreviewActionTime = 0;
+const rigPreviewImgCache = new Map();
 
 // 篩選與鑑賞台預覽狀態
 let rosterFilterFaction = 'all';
@@ -301,6 +318,157 @@ function getTacticSummary(g) {
   return parts.slice(0, 2).join('・');
 }
 
+// ==================== 鑑賞台即時骨骼動作預覽器 ====================
+function getCachedRigImage(src) {
+  if (!src || typeof Image === 'undefined') return null;
+  let img = rigPreviewImgCache.get(src);
+  if (!img) {
+    img = new Image();
+    img.src = src;
+    rigPreviewImgCache.set(src, img);
+  }
+  return img;
+}
+
+function getActiveShowcaseCanvas() {
+  const roster = $('modal-roster');
+  if (roster && !roster.classList.contains('hidden')) {
+    return $('roster-showcase')?.querySelector('.showcase-rig-canvas') || null;
+  }
+  const hall = $('modal-hall');
+  if (hall && !hall.classList.contains('hidden') && $('hall-panel-recruit')?.classList.contains('active')) {
+    return $('hall-showcase')?.querySelector('.showcase-rig-canvas') || null;
+  }
+  const codex = $('modal-codex');
+  if (codex && !codex.classList.contains('hidden')) {
+    if ($('codex-panel-generals')?.classList.contains('active')) {
+      return $('codex-gen-showcase')?.querySelector('.showcase-rig-canvas') || null;
+    }
+    if ($('codex-panel-enemies')?.classList.contains('active')) {
+      return $('codex-enemy-showcase')?.querySelector('.showcase-rig-canvas') || null;
+    }
+  }
+  return null;
+}
+
+function buildRigStageHtml({ src, role = 'vanguard', color = '#d97706', flying = false } = {}) {
+  const actions = [
+    ['idle', '待機'],
+    ['run', '跑步'],
+    ['attack', '舉武揮擊'],
+    ['ult', '無雙大招'],
+  ];
+  return `
+    <div class="sc-art-stage showcase-rig-wrap">
+      <canvas class="showcase-rig-canvas" width="280" height="280"
+        data-rig-src="${esc(src || '')}"
+        data-rig-role="${esc(role || 'vanguard')}"
+        data-rig-color="${esc(color || '#d97706')}"
+        data-rig-flying="${flying ? '1' : '0'}"></canvas>
+      <div class="rig-action-bar" role="group" aria-label="骨骼動作預覽">
+        ${actions.map(([act, label]) => `
+          <button type="button" class="rig-action-btn${showcaseRigAction === act ? ' active' : ''}" data-rig-action="${act}">${label}</button>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderRigPreviewTick(ts) {
+  const canvas = getActiveShowcaseCanvas();
+  if (!canvas) {
+    rigPreviewRaf = null;
+    rigPreviewLastTs = 0;
+    return;
+  }
+  const dt = rigPreviewLastTs ? Math.min(0.05, Math.max(0.001, (ts - rigPreviewLastTs) / 1000)) : 0.016;
+  rigPreviewLastTs = ts;
+  rigPreviewTime += dt;
+  rigPreviewActionTime += dt;
+
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // 淡墨底座光暈，突顯腳底陰影與躍起高度
+    ctx.save();
+    const grad = ctx.createRadialGradient(w * 0.5, h * 0.85, 8, w * 0.5, h * 0.85, 92);
+    grad.addColorStop(0, 'rgba(140, 102, 48, 0.28)');
+    grad.addColorStop(1, 'rgba(140, 102, 48, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(w * 0.5, h * 0.85, 88, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const src = canvas.dataset.rigSrc || '';
+    const role = canvas.dataset.rigRole || 'vanguard';
+    const factionColor = canvas.dataset.rigColor || '#d97706';
+    const isFlying = canvas.dataset.rigFlying === '1';
+    const img = getCachedRigImage(src);
+
+    const attackProgress = showcaseRigAction === 'attack' ? (rigPreviewActionTime % 1.05) / 1.05 : 0;
+    const ultProgress = showcaseRigAction === 'ult' ? (rigPreviewActionTime % 1.75) / 1.75 : 0;
+    const airOffset = isFlying ? 18 + Math.sin(rigPreviewTime * 3.1) * 6 : 0;
+
+    if (isFlying && typeof rigSystem.drawAirborneGear === 'function') {
+      rigSystem.drawAirborneGear(ctx, {
+        x: w * 0.5,
+        y: h * 0.82 - airOffset - 30,
+        size: 112,
+        time: rigPreviewTime,
+        seed: 0.7,
+      });
+    }
+
+    rigSystem.drawRiggedSprite(ctx, img, src, {
+      x: w * 0.5,
+      y: h * 0.84,
+      size: 192,
+      facing: 1,
+      state: showcaseRigAction,
+      time: rigPreviewTime,
+      seed: 0.4,
+      speedRatio: 1,
+      attackProgress,
+      ultProgress,
+      factionColor,
+      role,
+      airOffset,
+    });
+  }
+
+  rigPreviewRaf = requestAnimationFrame(renderRigPreviewTick);
+}
+
+function syncRigPreviewLoop() {
+  if (typeof requestAnimationFrame === 'undefined') return;
+  const active = getActiveShowcaseCanvas();
+  if (active && !rigPreviewRaf) {
+    rigPreviewLastTs = 0;
+    rigPreviewRaf = requestAnimationFrame(renderRigPreviewTick);
+  } else if (!active && rigPreviewRaf) {
+    cancelAnimationFrame(rigPreviewRaf);
+    rigPreviewRaf = null;
+    rigPreviewLastTs = 0;
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.rig-action-btn[data-rig-action]');
+  if (!btn) return;
+  e.stopPropagation();
+  audio.playUiClick();
+  showcaseRigAction = btn.dataset.rigAction || 'idle';
+  rigPreviewActionTime = 0;
+  document.querySelectorAll('.rig-action-btn[data-rig-action]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.rigAction === showcaseRigAction);
+  });
+  syncRigPreviewLoop();
+});
+
 function buildGeneralShowcaseHtml(g, { statusTag = '', extraInfoHtml = '', actionsHtml = '', showTreasure = false } = {}) {
   if (!g) {
     return `<div class="sc-box" style="margin:auto;text-align:center;">目前篩選條件無符合名將</div>`;
@@ -312,9 +480,11 @@ function buildGeneralShowcaseHtml(g, { statusTag = '', extraInfoHtml = '', actio
   const branches = Array.isArray(g.branches) ? g.branches : [];
   const combos = COMBO_SKILLS.filter((c) => c.members.includes(g.id));
   const bonds = (NAMED_BONDS || []).filter((b) => b.members.includes(g.id));
+  const autoSpec = resolveAutoSkillSpec(g);
 
   const statPills = [
-    `軍餉 💰${g.cost}`,
+    `晉升 💰${getPromotionCost(g)}`,
+    `覺醒 💰${getAwakeningCost(g)}`,
     `攻擊 ${g.dmg}`,
     `攻速 ${g.rate}`,
     `射程 ${g.range}`,
@@ -323,7 +493,6 @@ function buildGeneralShowcaseHtml(g, { statusTag = '', extraInfoHtml = '', actio
     statPills.push(`生命 ${g.hp}`);
     statPills.push(`阻擋 ${g.blockCap ?? 3}`);
     statPills.push(`護甲 ${Math.round((g.armor || 0) * 100)}%`);
-    statPills.push(`重整 ${g.respawnSec ?? 8}s`);
   } else {
     if (g.armorShred > 0) statPills.push(`破甲 ${Math.round(g.armorShred * 100)}%`);
     if (g.aoe > 0) statPills.push(`範圍 ${g.aoe}`);
@@ -342,9 +511,7 @@ function buildGeneralShowcaseHtml(g, { statusTag = '', extraInfoHtml = '', actio
   }).join('');
 
   return `
-    <div class="sc-art-stage">
-      <img src="${esc(g.img)}" alt="${esc(g.name)}" />
-    </div>
+    ${buildRigStageHtml({ src: g.img, role: g.role, color: f.color })}
     <div class="sc-title-row">
       <span class="sc-name">${esc(g.name)}</span>
       <span class="sc-tag" style="background:${f.color}">${esc(f.name)}</span>
@@ -358,13 +525,14 @@ function buildGeneralShowcaseHtml(g, { statusTag = '', extraInfoHtml = '', actio
     </div>
     <div class="sc-box">
       <strong>專屬特性：</strong>${esc(g.passive || '—')}<br />
+      <strong>自動招牌技【${esc(autoSpec.name)}】（${autoSpec.cd}s）：</strong>${esc(autoSpec.desc)}<br />
       <strong>無雙【${esc(g.ultName)}】：</strong>${esc(g.ultDesc)}
       ${extraInfoHtml ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed rgba(140,102,48,0.4);">${extraInfoHtml}</div>` : ''}
     </div>
     ${branches.length >= 2 ? `
       <div class="sc-branches">
-        <div class="sc-br"><strong>Lv.3 分支A：${esc(branches[0].name)}</strong>${esc(branches[0].desc)}</div>
-        <div class="sc-br b"><strong>Lv.3 分支B：${esc(branches[1].name)}</strong>${esc(branches[1].desc)}</div>
+        <div class="sc-br"><strong>Lv.4 分支A：${esc(branches[0].name)}</strong>${esc(branches[0].desc)}</div>
+        <div class="sc-br b"><strong>Lv.4 分支B：${esc(branches[1].name)}</strong>${esc(branches[1].desc)}</div>
       </div>` : ''}
     ${(comboChips || bondChips) ? `<div class="sc-combos">${comboChips}${bondChips}</div>` : ''}
     ${actionsHtml ? `<div class="sc-actions">${actionsHtml}</div>` : ''}
@@ -377,7 +545,7 @@ function buildEnemyShowcaseHtml(e) {
   }
   const kind = e.boss ? '戰役首領' : e.elite ? '精英敵軍' : '一般敵軍';
   const kindColor = e.boss ? '#991b1b' : e.elite ? '#7e22ce' : '#57534e';
-  const blockText = e.blockCost >= 99 ? '不可滿額阻擋' : `佔阻擋 ${e.blockCost ?? 1}`;
+  const blockText = e.flying ? '空中飛行（不可攔阻）' : e.blockCost >= 99 ? '不可滿額阻擋' : `佔阻擋 ${e.blockCost ?? 1}`;
   const skillName = e.bossSkill ? (BOSS_SKILL_LABELS[e.bossSkill] || e.bossSkill) : '';
 
   const statPills = [
@@ -392,12 +560,11 @@ function buildEnemyShowcaseHtml(e) {
   ];
 
   return `
-    <div class="sc-art-stage">
-      <img src="${esc(e.img)}" alt="${esc(e.name)}" />
-    </div>
+    ${buildRigStageHtml({ src: e.img, role: 'enemy', color: kindColor, flying: Boolean(e.flying) })}
     <div class="sc-title-row">
       <span class="sc-name">${esc(e.name)}</span>
       <span class="sc-tag" style="background:${kindColor}">${kind}</span>
+      ${e.flying ? `<span class="sc-tag" style="background:#0284c7">🪁 空中單位</span>` : ''}
       ${e.weaknessTag ? `<span class="weak-tag-lg">${esc(e.weaknessTag)}</span>` : ''}
     </div>
     <div class="sc-stats">
@@ -437,6 +604,7 @@ $('btn-open-roster').addEventListener('click', () => {
   audio.unlock(); audio.playUiClick(); audio.setBgmMode('title');
   renderRosterModal();
   $('modal-roster').classList.remove('hidden');
+  syncRigPreviewLoop();
 });
 
 $('btn-open-maps').addEventListener('click', () => {
@@ -460,6 +628,7 @@ $('btn-open-codex').addEventListener('click', () => {
   audio.unlock(); audio.playUiClick(); audio.setBgmMode('title');
   renderCodexModal();
   $('modal-codex').classList.remove('hidden');
+  syncRigPreviewLoop();
 });
 
 $('btn-quick-start').addEventListener('click', () => {
@@ -475,6 +644,7 @@ function openHallModal(tab = 'recruit', focusGenId = null) {
   }
   switchHallTab(tab);
   $('modal-hall').classList.remove('hidden');
+  syncRigPreviewLoop();
 }
 
 function switchHallTab(tab) {
@@ -486,6 +656,7 @@ function switchHallTab(tab) {
   refreshMeritDisplays();
   if (tab === 'recruit') renderHallRecruit();
   else renderHallTreasures();
+  syncRigPreviewLoop();
 }
 
 $('hall-tabs').querySelectorAll('.tab-btn').forEach((btn) => {
@@ -609,7 +780,7 @@ function renderHallRecruit() {
             <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
             <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
             <div class="gen-name">${esc(g.name)}</div>
-            <div class="gen-role">${esc(r.name)}｜💰${g.cost}</div>
+            <div class="gen-role">${esc(r.name)}｜晉升💰${getPromotionCost(g)}</div>
             <div class="hall-unlock-hint">${owned ? '已收歸帳下' : sandboxOnly ? '沙盒體驗中' : esc(getUnlockHint(g))}</div>
             ${owned
               ? `<span class="hall-status-pill">已招募</span>`
@@ -747,6 +918,7 @@ $('btn-unequip-treasure').addEventListener('click', () => {
 $('btn-close-hall').addEventListener('click', () => {
   audio.playUiClick();
   $('modal-hall').classList.add('hidden');
+  syncRigPreviewLoop();
 });
 
 // ==================== 太學兵法 ====================
@@ -833,6 +1005,7 @@ function switchCodexTab(tab) {
   $('codex-panel-enemies').classList.toggle('active', tab === 'enemies');
   if (tab === 'generals') renderCodexGenerals();
   else renderCodexEnemies();
+  syncRigPreviewLoop();
 }
 
 function renderCodexModal() {
@@ -908,7 +1081,7 @@ function renderCodexGenerals() {
             <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
             <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
             <div class="gen-name">${esc(g.name)}</div>
-            <div class="gen-role">${esc(r.name)}｜💰${g.cost}</div>
+            <div class="gen-role">${esc(r.name)}｜晉升💰${getPromotionCost(g)}</div>
             <div class="gen-ult">${esc(g.ultName)}</div>
           </div>`;
       }).join('');
@@ -997,6 +1170,7 @@ $('codex-enemies-grid').addEventListener('click', (e) => {
 $('btn-close-codex').addEventListener('click', () => {
   audio.playUiClick();
   $('modal-codex').classList.add('hidden');
+  syncRigPreviewLoop();
 });
 
 // ==================== 武將陣容編隊 ====================
@@ -1046,13 +1220,14 @@ function renderRosterShowcase() {
   }
   const unlocked = isGeneralUnlocked(g.id);
   const sel = saveState.squad.includes(g.id);
+  const isHero = saveState.heroId === g.id;
   const tr = getTreasureForGeneral(g.id);
 
-  const statusTag = sel
+  const statusTag = `${isHero ? `<span class="sc-tag" style="background:#b45309">👑 親征主將</span>` : ''}${sel
     ? `<span class="sc-tag" style="background:var(--vermilion)">✓ 已編入出戰</span>`
     : unlocked
       ? `<span class="sc-tag" style="background:#166534">可出戰</span>`
-      : `<span class="sc-tag" style="background:#52525b">未招募</span>`;
+      : `<span class="sc-tag" style="background:#52525b">未招募</span>`}`;
 
   const extraInfoHtml = !unlocked
     ? `<strong>解鎖方式：</strong>${esc(getUnlockHint(g))}`
@@ -1060,6 +1235,9 @@ function renderRosterShowcase() {
 
   const actionsHtml = unlocked
     ? `
+      <button class="ink-btn ${isHero ? 'hero-active-btn' : 'gold'}" data-roster-set-hero="${esc(g.id)}" ${isHero ? 'disabled' : ''}>
+        ${isHero ? '✓ 當前親征主將' : '👑 設為親征主將'}
+      </button>
       <button class="ink-btn ${sel ? 'red' : 'green'}" data-roster-toggle="${esc(g.id)}" ${sel && saveState.squad.length <= 1 ? 'disabled' : ''}>
         ${sel ? '移出陣容' : '加入出戰陣容'}
       </button>
@@ -1119,14 +1297,16 @@ function renderRosterModal() {
         const r = ROLES[g.role];
         const unlocked = isGeneralUnlocked(g.id);
         const sel = saveState.squad.includes(g.id);
+        const isHero = saveState.heroId === g.id;
         const tr = getTreasureForGeneral(g.id);
         return `
-          <div class="gen-card ${sel ? 'selected' : ''} ${unlocked ? '' : 'locked'} ${g.id === rosterPreviewId ? 'previewing' : ''}" data-gid="${esc(g.id)}" data-unlocked="${unlocked ? '1' : '0'}">
+          <div class="gen-card ${sel ? 'selected' : ''} ${isHero ? 'is-hero' : ''} ${unlocked ? '' : 'locked'} ${g.id === rosterPreviewId ? 'previewing' : ''}" data-gid="${esc(g.id)}" data-unlocked="${unlocked ? '1' : '0'}">
             <span class="fac-badge" style="background:${f.color}">${esc(f.short)}</span>
+            ${isHero ? '<span class="hero-crown-mark" title="當前親征主將">👑親征主將</span>' : ''}
             ${sel ? '<span class="sel-mark">✓</span>' : (!unlocked ? '<span class="lock-mark">未招募</span>' : '')}
             <img src="${esc(g.img)}" alt="${esc(g.name)}" loading="lazy" />
             <div class="gen-name">${esc(g.name)}</div>
-            <div class="gen-role">${esc(r.name)}｜💰${g.cost}</div>
+            <div class="gen-role">${esc(r.name)}｜晉升💰${getPromotionCost(g)}</div>
             <div class="gen-ult">${esc(g.ultName)}</div>
             ${unlocked
               ? `<div class="gen-tr-row">
@@ -1165,6 +1345,21 @@ $('roster-grid').addEventListener('click', (e) => {
 });
 
 $('roster-showcase').addEventListener('click', (e) => {
+  const heroBtn = e.target.closest('button[data-roster-set-hero]');
+  if (heroBtn && !heroBtn.disabled) {
+    const gid = heroBtn.dataset.rosterSetHero;
+    const res = SaveManager.setHero(saveState, gid);
+    if (res.ok) {
+      audio.playUpgrade();
+      persist();
+      renderRosterModal();
+      showToast('info', `👑 已欽點【${esc(GENERAL_MAP[gid]?.name || gid)}】為親征主將！`, 2400);
+    } else {
+      audio.playUiClick();
+      showToast('info', esc(res.reason || '無法設定主將'), 2200);
+    }
+    return;
+  }
   const toggleBtn = e.target.closest('button[data-roster-toggle]');
   if (toggleBtn && !toggleBtn.disabled) {
     toggleSquadGeneral(toggleBtn.dataset.rosterToggle);
@@ -1218,6 +1413,7 @@ $('btn-roster-to-hall').addEventListener('click', () => {
 $('btn-close-roster').addEventListener('click', () => {
   audio.playUiClick();
   $('modal-roster').classList.add('hidden');
+  syncRigPreviewLoop();
 });
 
 // ==================== 關卡選擇、五段難度與史實試煉 ====================
@@ -1361,6 +1557,7 @@ function startBattle(map, diff, trialId = null) {
   const waveText = diff.isEndless ? '無盡' : `${diff.waves}波`;
   $('hud-map-label').textContent = `${map.name}・${diff.name}（${waveText}）${trial ? `・試煉` : ''}`;
   showScreen('battle');
+  syncRigPreviewLoop();
 
   engine.saveState = saveState;
   engine.startLevel(map, diff, { saveState, trialId: trial?.id || null, trial: trial || null });
@@ -1437,6 +1634,8 @@ function renderWavePreviewPanel(h) {
     const items = Array.isArray(wp.preview) ? wp.preview : (Array.isArray(wp.enemies) ? wp.enemies : []);
     $('wp-list').innerHTML = items.map((item) => {
       const e = ENEMIES[item.type] || ENEMIES.infantry;
+      const flyingBadge = e?.flying ? `<span class="wp-flying">🪁 空中</span>` : '';
+      const weakBadge = e?.weaknessTag ? `<span class="wp-weak">${esc(e.weaknessTag)}</span>` : '';
       return `
         <div class="wp-enemy-row ${e?.boss ? 'boss' : ''}">
           <img src="${esc(e?.img || '')}" alt="${esc(e?.name || item.type)}" />
@@ -1445,7 +1644,7 @@ function renderWavePreviewPanel(h) {
               <span>${esc(e?.name || item.type)}</span>
               <span class="wp-e-cnt">×${item.count}</span>
             </div>
-            ${e?.weaknessTag ? `<span class="wp-weak">${esc(e.weaknessTag)}</span>` : ''}
+            ${(flyingBadge || weakBadge) ? `<div class="wp-tags">${flyingBadge}${weakBadge}</div>` : ''}
           </div>
         </div>`;
     }).join('');
@@ -1472,12 +1671,12 @@ function renderHeroDock(h) {
   if (towers.length === 0) {
     if (lastDockSignature !== 'empty') {
       lastDockSignature = 'empty';
-      container.innerHTML = '<span class="dock-empty">點擊戰場空地招募武將或屯田</span>';
+      container.innerHTML = '<span class="dock-empty">Lv.3 晉升名將後可速控無雙</span>';
     }
     return;
   }
 
-  // Structural signature strictly tracks ONLY slotId:id list so HP/rage/respawn/level ticks NEVER rebuild DOM nodes!
+  // Structural signature strictly tracks ONLY slotId:id list so HP/rage/respawn/level/autoSkill ticks NEVER rebuild DOM nodes!
   const sig = towers.map((t) => `${t.slotId}:${t.id}`).join('|');
   if (sig !== lastDockSignature) {
     lastDockSignature = sig;
@@ -1511,6 +1710,9 @@ function renderHeroDock(h) {
     const hpPct = isVanguard && t.maxHp > 0 ? Math.max(0, Math.min(100, Math.round(((t.hp || 0) / t.maxHp) * 100))) : 0;
     const isDown = (t.respawnTimer || 0) > 0;
     const isSealed = (t.sealedClicks || 0) > 0;
+    const autoSkillHint = t.autoSkillName
+      ? `｜${t.autoSkillName} ${(t.autoSkillCd || 0) > 0.2 ? `${Math.ceil(t.autoSkillCd)}s` : '就緒'}`
+      : '';
 
     btn.classList.toggle('ready', ready);
     btn.classList.toggle('down', isDown);
@@ -1521,8 +1723,8 @@ function renderHeroDock(h) {
       : isDown
         ? `${t.name}（重整中 ${Math.ceil(t.respawnTimer)}s）`
         : ready
-          ? `${t.name} 無雙就緒！點擊或按 [${keyNum || '-'}] 施放`
-          : `${t.name} Lv.${t.level}（怒氣 ${ragePct}%）`;
+          ? `${t.name} 無雙就緒！點擊或按 [${keyNum || '-'}] 施放${autoSkillHint}`
+          : `${t.name} Lv.${t.level}（怒氣 ${ragePct}%${autoSkillHint}）`;
     if (btn.title !== title) btn.title = title;
 
     const lvEl = btn.querySelector('.dock-lv');
@@ -1580,6 +1782,101 @@ $('hero-dock-slots').addEventListener('click', (e) => {
   }
 });
 
+// ==================== 左下親征主將指揮卡（原地更新，絕不重建 DOM） ====================
+function renderHeroCommandCard(h) {
+  const card = $('hero-command-card');
+  const hero = h?.hero;
+  if (!hero) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+
+  const respawn = Math.max(0, hero.respawnTimer || 0);
+  const isDown = respawn > 0;
+  card.classList.toggle('is-down', isDown);
+
+  const imgEl = $('hero-cmd-img');
+  if (hero.img && imgEl.dataset.src !== hero.img) {
+    imgEl.src = hero.img;
+    imgEl.dataset.src = hero.img;
+  }
+  if (hero.name && imgEl.alt !== hero.name) imgEl.alt = hero.name;
+
+  const nameEl = $('hero-cmd-name');
+  const nameTxt = `👑 ${hero.name || '主將'} Lv.${hero.level || 1}`;
+  if (nameEl.textContent !== nameTxt) nameEl.textContent = nameTxt;
+
+  const maxHp = Math.max(1, Math.round(hero.maxHp || 1));
+  const curHp = isDown ? 0 : Math.max(0, Math.round(hero.hp ?? maxHp));
+  const hpPct = Math.max(0, Math.min(100, Math.round((curHp / maxHp) * 100)));
+  const hpFill = $('hero-cmd-hp-fill');
+  const hpW = `${hpPct}%`;
+  if (hpFill.style.width !== hpW) hpFill.style.width = hpW;
+
+  const hpTextEl = $('hero-cmd-hp-text');
+  const hpTxt = isDown ? '重整中' : `${curHp}/${maxHp}`;
+  if (hpTextEl.textContent !== hpTxt) hpTextEl.textContent = hpTxt;
+
+  const nextXp = Math.max(0, hero.nextXp || 0);
+  const xpPct = nextXp > 0 ? Math.max(0, Math.min(100, Math.round(((hero.xp || 0) / nextXp) * 100))) : 100;
+  const xpFill = $('hero-cmd-xp-fill');
+  const xpW = `${xpPct}%`;
+  if (xpFill.style.width !== xpW) xpFill.style.width = xpW;
+
+  const respEl = $('hero-cmd-respawn');
+  if (isDown) {
+    const rTxt = `重整 ${Math.ceil(respawn)}s`;
+    if (respEl.textContent !== rTxt) respEl.textContent = rTxt;
+    respEl.classList.remove('hidden');
+  } else {
+    respEl.classList.add('hidden');
+  }
+
+  const moveBtn = $('btn-hero-move');
+  moveBtn.classList.toggle('aiming', Boolean(h.aimingHeroMove));
+  moveBtn.classList.toggle('moving', Boolean(hero.moving && !h.aimingHeroMove));
+  if (moveBtn.disabled !== isDown) moveBtn.disabled = isDown;
+
+  const skillCd = Math.max(0, hero.skillCd || 0);
+  const skillBtn = $('btn-hero-skill');
+  const skillDisabled = isDown || skillCd > 0.05;
+  if (skillBtn.disabled !== skillDisabled) skillBtn.disabled = skillDisabled;
+  const skillCdEl = $('hero-skill-cd');
+  const skillCdTxt = isDown ? '--' : (skillCd > 0.05 ? `${Math.ceil(skillCd)}s` : '就緒');
+  if (skillCdEl.textContent !== skillCdTxt) skillCdEl.textContent = skillCdTxt;
+
+  const ultCd = Math.max(0, hero.ultCd || 0);
+  const ultBtn = $('btn-hero-ult');
+  const ultDisabled = isDown || ultCd > 0.05;
+  if (ultBtn.disabled !== ultDisabled) ultBtn.disabled = ultDisabled;
+  const ultTitle = `施放主將無雙【${hero.ultName || '無雙大招'}】[V]`;
+  if (ultBtn.title !== ultTitle) ultBtn.title = ultTitle;
+  const ultCdEl = $('hero-ult-cd');
+  const ultCdTxt = isDown ? '--' : (ultCd > 0.05 ? `${Math.ceil(ultCd)}s` : '就緒');
+  if (ultCdEl.textContent !== ultCdTxt) ultCdEl.textContent = ultCdTxt;
+}
+
+$('btn-hero-move').addEventListener('click', () => {
+  audio.unlock();
+  audio.playUiClick();
+  if (lastHud?.aimingHeroMove) {
+    engine.cancelHeroMoveMode?.();
+  } else {
+    engine.startHeroMoveMode?.();
+  }
+});
+
+$('btn-hero-skill').addEventListener('click', () => {
+  audio.unlock();
+  engine.triggerHeroSkill?.();
+});
+
+$('btn-hero-ult').addEventListener('click', () => {
+  audio.unlock();
+  engine.triggerHeroUltimate?.();
+});
+
 function renderHud(h) {
   lastHud = h;
   $('hud-gold').textContent = h.gold;
@@ -1606,10 +1903,19 @@ function renderHud(h) {
   const modalBlocking = !$('modal-decree').classList.contains('hidden') || !$('modal-result').classList.contains('hidden');
   $('pause-banner').classList.toggle('hidden', !h.paused || modalBlocking);
 
-  // 駐守 / 錦囊瞄準模式橫幅
+  // 主將調遣 / 駐守旗 / 錦囊瞄準模式橫幅
   const modeBanner = $('mode-banner');
-  if (h.rallyingSlotId) {
-    modeBanner.textContent = '🚩 請點擊猛將射程範圍內的道路放置駐守旗（Esc 取消）';
+  modeBanner.classList.remove('hero-move', 'reinforce');
+  if (h.aimingHeroMove) {
+    modeBanner.textContent = '📍 請點擊戰場任意位置調遣親征主將移動（Esc / 右鍵取消）';
+    modeBanner.classList.add('hero-move');
+    modeBanner.classList.remove('hidden');
+  } else if (h.rallyingSlotId) {
+    modeBanner.textContent = '🚩 請點擊兵營射程範圍內的道路放置駐守旗（Esc 取消）';
+    modeBanner.classList.remove('hidden');
+  } else if (h.aiming === 'reinforce') {
+    modeBanner.textContent = '🛡️ 請點擊道路部署 3 名免費義兵援軍（可攔阻與投矛防空）';
+    modeBanner.classList.add('reinforce');
     modeBanner.classList.remove('hidden');
   } else if (h.aiming) {
     const sLabel = h.aiming === 'fire' ? '火攻計' : h.aiming === 'bagua' ? '八卦陣' : h.aiming;
@@ -1658,13 +1964,14 @@ function renderHud(h) {
     .join('');
   $('hud-bonds').innerHTML = bondChips + comboChips;
 
-  // 三大錦囊冷卻與覆蓋層
-  for (const id of ['fire', 'bagua', 'rally']) {
+  // 四大錦囊冷卻與覆蓋層（含免費召集義兵 [R]）
+  for (const id of ['reinforce', 'fire', 'bagua', 'rally']) {
     const s = h.stratagems?.[id];
     if (!s) continue;
     const btn = $(`strat-${id}`);
     const cdEl = $(`cd-${id}`);
     const ovEl = $(`cd-ov-${id}`);
+    if (!btn || !cdEl || !ovEl) continue;
     const cd = Math.max(0, s.cd || 0);
     if (s.maxCd) stratMaxCd[id] = s.maxCd;
     else if (cd > stratMaxCd[id]) stratMaxCd[id] = cd;
@@ -1675,6 +1982,7 @@ function renderHud(h) {
   }
 
   renderWavePreviewPanel(h);
+  renderHeroCommandCard(h);
   renderHeroDock(h);
 
   // 即時更新開啟中的浮動選單
@@ -1749,6 +2057,7 @@ function positionPopover(el, normX, normY, fallbackH = 300) {
 
 function closePopovers() {
   activeSlot = null;
+  lastPromoGridKey = '';
   lastBranchGridKey = '';
   lastTowerStatsKey = '';
   lastTowerLevelShown = null;
@@ -1770,18 +2079,11 @@ function handleSlotClick(slot) {
   openBuildPopover(slot);
 }
 
-function isGeneralAlreadyDeployed(gid) {
-  if (typeof engine.isGeneralDeployed === 'function') {
-    return engine.isGeneralDeployed(gid);
-  }
-  return Boolean(lastHud?.deployedTowers?.some((t) => t.id === gid));
-}
-
 function openBuildPopover(slot) {
   activeSlot = slot;
   $('tower-popover').classList.add('hidden');
   $('granary-popover').classList.add('hidden');
-  $('build-slot-label').textContent = `建設／招募・${slot.label || slot.id}`;
+  $('build-slot-label').textContent = `建造基礎兵塔／屯田・${slot.label || slot.id}`;
 
   const bonusTag = $('build-slot-bonus');
   if (currentMap?.gimmick?.id === 'high_wall' && slot.type === 'wall') {
@@ -1795,39 +2097,27 @@ function openBuildPopover(slot) {
   const trialNote = $('build-trial-note');
   if (trial?.allowedFactions?.length) {
     const names = trial.allowedFactions.map((fid) => FACTIONS[fid]?.name || fid).join('／');
-    trialNote.textContent = `史實試煉【${trial.name}】：本場僅限 ${names} 武將上陣`;
+    trialNote.textContent = `史實試煉【${trial.name}】：Lv.3 晉升名將僅限 ${names} 陣營`;
     trialNote.classList.remove('hidden');
   } else {
     trialNote.classList.add('hidden');
   }
 
-  const squadGens = saveState.squad.map((id) => GENERAL_MAP[id]).filter(Boolean);
-  $('build-grid').innerHTML = squadGens.map((g) => {
-    const f = FACTIONS[g.faction];
-    const r = ROLES[g.role];
-    const deployed = isGeneralAlreadyDeployed(g.id);
-    const trialBlocked = Boolean(trial?.allowedFactions?.length && !trial.allowedFactions.includes(g.faction));
-    const tr = getTreasureForGeneral(g.id);
-    const tactic = getTacticSummary(g);
-    const allowHint = trialBlocked
-      ? `限${trial.allowedFactions.map((fid) => FACTIONS[fid]?.short || fid).join('/')}`
-      : '';
-    const stampTxt = deployed ? '已上陣' : (trialBlocked ? allowHint : '');
-    const stampCls = deployed ? 'build-stamp' : (trialBlocked ? 'build-stamp trial' : 'build-stamp hidden');
+  // KR 方案 A：4 大基礎兵塔 ([1]~[4]) + 軍糧屯田所 ([5])
+  $('build-grid').innerHTML = BASE_TOWER_ORDER.map((role, idx) => {
+    const bt = BASE_TOWERS[role];
+    if (!bt) return '';
     return `
-      <button class="build-item ${deployed ? 'deployed' : ''}" data-gid="${esc(g.id)}" title="${esc(g.name)}｜${esc(f.name)}・${esc(r.name)}｜${esc(g.passive || g.ultDesc)}">
-        <span class="build-fac-dot" style="background:${f.color}">${esc(f.short)}</span>
-        ${tr ? `<span class="build-tr-dot" title="${esc(tr.name)}">${esc(tr.icon)}</span>` : ''}
-        <img src="${esc(g.img)}" alt="${esc(g.name)}" />
-        <span class="${stampCls}">${esc(stampTxt)}</span>
-        <div class="build-name">${esc(g.name)}</div>
-        <div class="build-role-line">${esc(f.short)}・${esc(r.name)}</div>
-        <div class="build-tactic">${esc(tactic)}</div>
-        <div class="build-cost">💰${g.cost}</div>
+      <button class="build-item kr-base-card" data-role="${esc(role)}" style="--role-color:${esc(bt.color)}" title="${esc(bt.name)} [${idx + 1}]｜${esc(bt.desc)}（Lv.3 可晉升同兵種名將坐鎮）">
+        <span class="kr-hotkey">${idx + 1}</span>
+        <span class="kr-base-icon">${esc(bt.icon)}</span>
+        <div class="build-name">${esc(bt.name)}</div>
+        <span class="kr-base-tag">${esc(bt.tag)}</span>
+        <div class="kr-base-desc">${esc(bt.desc)}</div>
+        <div class="build-cost">💰${bt.buildCost}</div>
       </button>`;
   }).join('');
 
-  // Giant bottom horizontal deployment bench anchored via CSS `.build-bench` — do NOT clamp to narrow slot width
   const pop = $('build-popover');
   pop.style.left = '';
   pop.style.top = '';
@@ -1836,9 +2126,11 @@ function openBuildPopover(slot) {
 }
 
 $('build-grid').addEventListener('click', (e) => {
-  const btn = e.target.closest('.build-item');
+  const btn = e.target.closest('.build-item.kr-base-card');
   if (!btn || btn.disabled || !activeSlot) return;
-  if (engine.buildTower(activeSlot.id, btn.dataset.gid)) {
+  audio.unlock();
+  const role = btn.dataset.role;
+  if (typeof engine.buildBaseTower === 'function' && engine.buildBaseTower(activeSlot.id, role)) {
     closePopovers();
   }
 });
@@ -1850,30 +2142,16 @@ function refreshBuildPopoverButtons() {
     const gTxt = `💰 ${gold}`;
     if (goldLive.textContent !== gTxt) goldLive.textContent = gTxt;
   }
-  $('btn-build-granary').disabled = gold < GRANARY_COST;
-  $('granary-build-cost').textContent = `💰${GRANARY_COST}`;
-  const trial = getActiveTrial(currentMap?.id);
-  $('build-grid').querySelectorAll('.build-item').forEach((btn) => {
-    const g = GENERAL_MAP[btn.dataset.gid];
-    if (!g) return;
-    const deployed = isGeneralAlreadyDeployed(g.id);
-    const trialBlocked = Boolean(trial?.allowedFactions?.length && !trial.allowedFactions.includes(g.faction));
-    const nextDisabled = deployed || trialBlocked || gold < g.cost;
+  const granaryBtn = $('btn-build-granary');
+  if (granaryBtn) granaryBtn.disabled = gold < GRANARY_COST;
+  const granaryCostEl = $('granary-build-cost');
+  if (granaryCostEl) granaryCostEl.textContent = `💰${GRANARY_COST}`;
+
+  $('build-grid').querySelectorAll('.build-item.kr-base-card').forEach((btn) => {
+    const bt = BASE_TOWERS[btn.dataset.role];
+    if (!bt) return;
+    const nextDisabled = gold < bt.buildCost;
     if (btn.disabled !== nextDisabled) btn.disabled = nextDisabled;
-    btn.classList.toggle('deployed', deployed);
-    const stamp = btn.querySelector('.build-stamp');
-    if (stamp) {
-      if (deployed) {
-        stamp.className = 'build-stamp';
-        if (stamp.textContent !== '已上陣') stamp.textContent = '已上陣';
-      } else if (trialBlocked) {
-        const allowHint = `限${trial.allowedFactions.map((fid) => FACTIONS[fid]?.short || fid).join('/')}`;
-        stamp.className = 'build-stamp trial';
-        if (stamp.textContent !== allowHint) stamp.textContent = allowHint;
-      } else {
-        stamp.className = 'build-stamp hidden';
-      }
-    }
   });
 }
 
@@ -1935,6 +2213,7 @@ $('btn-granary-sell').addEventListener('click', () => {
 
 function openTowerPopover(tower, slot) {
   activeSlot = slot;
+  lastPromoGridKey = '';
   lastBranchGridKey = '';
   lastTowerStatsKey = '';
   lastTowerLevelShown = null;
@@ -1943,59 +2222,85 @@ function openTowerPopover(tower, slot) {
   const pop = $('tower-popover');
   pop.classList.remove('hidden');
   refreshTowerPopover(tower);
-  positionPopover(pop, slot.x, slot.y, 440);
+  positionPopover(pop, slot.x, slot.y, 460);
 }
 
 function refreshTowerPopover(t) {
-  const g = t.gen;
-  const f = FACTIONS[g.faction];
-  const r = ROLES[g.role];
-  const eff = engine.getEffectiveStats(t);
-  const upCost = engine.getUpgradeCost(t);
+  const g = t.gen || null;
+  const role = g?.role || t.role || 'vanguard';
+  const baseDef = t.baseDef || BASE_TOWERS[role] || BASE_TOWERS.vanguard;
+  const f = g ? FACTIONS[g.faction] : null;
+  const r = ROLES[role] || { name: baseDef.shortName || '兵塔' };
+  const eff = typeof engine.getEffectiveStats === 'function' ? (engine.getEffectiveStats(t) || {}) : {};
+  const upCost = typeof engine.getUpgradeCost === 'function' ? engine.getUpgradeCost(t) : null;
+  const lvSpec = baseDef.levels?.[Math.min(2, Math.max(1, t.level || 1))] || {};
   const sealedCount = t.sealClicksLeft ?? t.sealedClicks ?? 0;
-  const ready = (t.rage || 0) >= g.maxRage && !(t.respawnTimer > 0) && !(sealedCount > 0);
-  const tr = getTreasureForGeneral(g.id);
-  const sellRefund = Math.round((t.invested || g.cost) * 0.75);
+  const baseCost = t.invested || (g ? g.cost : baseDef.buildCost);
+  const sellRefund = Math.round(baseCost * 0.75);
 
   const chosenBranchName = t.branch?.name || t.branchName || null;
   const branchLabel = chosenBranchName ? `・${chosenBranchName}` : (t.branchId ? `・分支${t.branchId}` : '');
-  const titleTxt = `${g.name} Lv.${t.level}（${f.short}・${r.name}${branchLabel}）`;
+  const titleTxt = g
+    ? `${g.name} Lv.${t.level}（${f?.short || ''}・${r.name}${t.level >= 4 ? branchLabel : ''}）`
+    : `${baseDef.name} Lv.${t.level}（${baseDef.tag}）`;
   const titleEl = $('tower-title');
   if (titleEl.textContent !== titleTxt) titleEl.textContent = titleTxt;
 
+  // 頭像區：Lv.1–2 顯示基礎兵塔徽記，Lv.3–4 顯示名將高清立繪與寶物徽章
   const imgEl = $('tower-img');
-  if (imgEl.dataset.src !== g.img) {
-    imgEl.src = g.img;
-    imgEl.dataset.src = g.img;
-  }
-
+  const emblemEl = $('tower-base-emblem');
   const trBadge = $('tower-tr-badge');
-  if (tr) {
-    const trTxt = `${tr.icon} ${tr.name}`;
-    if (trBadge.textContent !== trTxt) trBadge.textContent = trTxt;
-    trBadge.title = tr.desc;
-    trBadge.classList.remove('hidden');
+  if (g) {
+    imgEl.classList.remove('hidden');
+    emblemEl.classList.add('hidden');
+    if (imgEl.dataset.src !== g.img) {
+      imgEl.src = g.img;
+      imgEl.dataset.src = g.img;
+    }
+    if (imgEl.alt !== g.name) imgEl.alt = g.name;
+    const tr = getTreasureForGeneral(g.id);
+    if (tr) {
+      const trTxt = `${tr.icon} ${tr.name}`;
+      if (trBadge.textContent !== trTxt) trBadge.textContent = trTxt;
+      trBadge.title = tr.desc;
+      trBadge.classList.remove('hidden');
+    } else {
+      trBadge.classList.add('hidden');
+    }
   } else {
+    imgEl.classList.add('hidden');
     trBadge.classList.add('hidden');
+    emblemEl.classList.remove('hidden');
+    emblemEl.style.setProperty('--role-color', baseDef.color || '#8c6630');
+    const emblemKey = `${baseDef.id}:${t.level}`;
+    if (emblemEl.dataset.key !== emblemKey) {
+      emblemEl.dataset.key = emblemKey;
+      emblemEl.innerHTML = `
+        <span class="tbe-icon">${esc(baseDef.icon)}</span>
+        <span class="tbe-name">${esc(baseDef.name)}</span>
+        <span class="tbe-lv">Lv.${t.level} 基礎</span>`;
+    }
   }
 
   const sealEl = $('tower-seal-warning');
   if (sealedCount > 0) {
-    const sTxt = `⚠ 遭首領封印！請直接點擊畫布上此武將破封（剩餘 ${sealedCount} 次）`;
+    const sTxt = `⚠ 遭首領封印！請直接點擊畫布上此塔破封（剩餘 ${sealedCount} 次）`;
     if (sealEl.textContent !== sTxt) sealEl.textContent = sTxt;
     sealEl.classList.remove('hidden');
   } else {
     sealEl.classList.add('hidden');
   }
 
-  const metaTxt = `無雙：${g.ultName}｜擊殺 ${t.kills || 0}`;
+  const metaTxt = g
+    ? `無雙：${g.ultName}｜擊殺 ${t.kills || 0}`
+    : `${baseDef.desc}｜擊殺 ${t.kills || 0}`;
   const metaEl = $('tower-meta');
   if (metaEl.textContent !== metaTxt) metaEl.textContent = metaTxt;
 
-  const atkVal = Math.round(eff.dmg ?? g.dmg);
-  const rateVal = (eff.rate ?? g.rate).toFixed(2);
-  const rangeVal = Math.round(eff.range ?? g.range);
-  const shredPct = Math.round(((eff.armorShred ?? g.armorShred) || 0) * 100);
+  const atkVal = Math.round(eff.dmg ?? g?.dmg ?? lvSpec.dmg ?? 0);
+  const rateVal = Number(eff.rate ?? g?.rate ?? lvSpec.rate ?? 1).toFixed(2);
+  const rangeVal = Math.round(eff.range ?? g?.range ?? lvSpec.range ?? 150);
+  const shredPct = Math.round(((eff.armorShred ?? g?.armorShred ?? lvSpec.armorShred) || 0) * 100);
   const statsKey = `${atkVal}:${rateVal}:${rangeVal}:${shredPct}`;
   if (statsKey !== lastTowerStatsKey) {
     lastTowerStatsKey = statsKey;
@@ -2007,27 +2312,42 @@ function refreshTowerPopover(t) {
     `;
   }
 
-  const isVanguard = g.role === 'vanguard';
+  // 兵營／猛將：顯示親兵存活數與血條＋駐守點按鈕；其餘顯示集火按鈕
+  const isVanguard = role === 'vanguard';
   const hpWrap = $('tower-vanguard-hp');
   const rallyBtn = $('btn-tower-rally');
   const targetBtn = $('btn-tower-target');
 
   if (isVanguard) {
-    const curHp = Math.max(0, Math.round(t.hp ?? eff.maxHp ?? g.hp ?? 0));
-    const maxHp = Math.max(1, Math.round(t.maxHp ?? eff.maxHp ?? g.hp ?? 1));
-    const blockCap = t.blockCap ?? eff.blockCap ?? g.blockCap ?? 3;
-    const pct = Math.round((curHp / maxHp) * 100);
-    const hpTxt = (t.respawnTimer || 0) > 0
+    const soldiers = Array.isArray(t.soldiers) ? t.soldiers : [];
+    const totalSoldiers = soldiers.length || lvSpec.soldierCount || 3;
+    const aliveSoldiers = soldiers.length > 0
+      ? soldiers.filter((s) => (s.hp || 0) > 0).length
+      : ((t.respawnTimer || 0) > 0 ? 0 : totalSoldiers);
+
+    let curHp;
+    let maxHp;
+    if (soldiers.length > 0) {
+      curHp = Math.max(0, Math.round(soldiers.reduce((acc, s) => acc + Math.max(0, s.hp || 0), 0)));
+      maxHp = Math.max(1, Math.round(soldiers.reduce((acc, s) => acc + Math.max(1, s.maxHp || 100), 0)));
+    } else {
+      curHp = Math.max(0, Math.round(t.hp ?? eff.maxHp ?? g?.hp ?? lvSpec.hp ?? 0));
+      maxHp = Math.max(1, Math.round(t.maxHp ?? eff.maxHp ?? g?.hp ?? lvSpec.hp ?? 1));
+    }
+    const blockCap = t.blockCap ?? eff.blockCap ?? g?.blockCap ?? lvSpec.blockCap ?? totalSoldiers;
+    const pct = Math.max(0, Math.min(100, Math.round((curHp / maxHp) * 100)));
+    const hpTxt = (t.respawnTimer || 0) > 0 && soldiers.length === 0
       ? `重整中 ${Math.ceil(t.respawnTimer)}s`
-      : `HP ${curHp}/${maxHp}`;
+      : `親兵存活 ${aliveSoldiers}/${totalSoldiers}（HP ${curHp}/${maxHp}）`;
     const hpTextEl = $('tower-hp-text');
     if (hpTextEl.textContent !== hpTxt) hpTextEl.textContent = hpTxt;
-    const blockTxt = `阻擋上限 ${blockCap}`;
+    const blockTxt = `攔路阻擋 ${blockCap}`;
     const blockEl = $('tower-block-text');
     if (blockEl.textContent !== blockTxt) blockEl.textContent = blockTxt;
-    const hpW = `${(t.respawnTimer || 0) > 0 ? 0 : pct}%`;
+    const hpW = `${aliveSoldiers === 0 ? 0 : pct}%`;
     const hpFill = $('tower-hp-fill');
     if (hpFill.style.width !== hpW) hpFill.style.width = hpW;
+
     hpWrap.classList.remove('hidden');
     rallyBtn.classList.remove('hidden');
     targetBtn.classList.add('hidden');
@@ -2040,48 +2360,116 @@ function refreshTowerPopover(t) {
     if (targetBtn.textContent !== tgtTxt) targetBtn.textContent = tgtTxt;
   }
 
-  const passiveTxt = g.passive || g.ultDesc;
+  // 自動招牌技徽章與手動無雙大招按鈕（僅 Lv.3–4 名將坐鎮時顯示）
+  const autoSkillEl = $('tower-autoskill');
+  const ultBtn = $('btn-tower-ult');
+  if (g) {
+    const autoSpec = t.autoSkill || resolveAutoSkillSpec(g);
+    const rem = Math.max(0, t.autoSkillTimer ?? 0);
+    const asTxt = `⚡ 招牌技：${autoSpec.name}（${rem > 0.15 ? `${rem.toFixed(1)}s` : '就緒'}）`;
+    if (autoSkillEl.textContent !== asTxt) autoSkillEl.textContent = asTxt;
+    autoSkillEl.title = autoSpec.desc || '';
+    autoSkillEl.classList.remove('hidden');
+
+    const maxRage = g.maxRage || 100;
+    const ready = (t.rage || 0) >= maxRage && !(t.respawnTimer > 0) && !(sealedCount > 0);
+    ultBtn.classList.remove('hidden');
+    ultBtn.disabled = !ready;
+    const ultTxt = sealedCount > 0
+      ? '封印中'
+      : (t.respawnTimer || 0) > 0
+        ? `重整 ${Math.ceil(t.respawnTimer)}s`
+        : ready
+          ? '施放無雙！'
+          : `集氣 ${Math.round(((t.rage || 0) / maxRage) * 100)}%`;
+    if (ultBtn.textContent !== ultTxt) ultBtn.textContent = ultTxt;
+  } else {
+    autoSkillEl.classList.add('hidden');
+    ultBtn.classList.add('hidden');
+  }
+
+  const passiveTxt = g ? (g.passive || g.ultDesc) : '升至 Lv.2 後，即可晉升三國名將坐鎮並解鎖專屬自動招牌技與無雙！';
   const passiveEl = $('tower-passive');
   if (passiveEl.textContent !== passiveTxt) passiveEl.textContent = passiveTxt;
 
-  const ultBtn = $('btn-tower-ult');
-  ultBtn.disabled = !ready;
-  const ultTxt = sealedCount > 0
-    ? '封印中'
-    : (t.respawnTimer || 0) > 0
-      ? `重整 ${Math.ceil(t.respawnTimer)}s`
-      : ready
-        ? '施放無雙！'
-        : `集氣 ${Math.round(((t.rage || 0) / g.maxRage) * 100)}%`;
-  if (ultBtn.textContent !== ultTxt) ultBtn.textContent = ultTxt;
-
-  // Lv1->Lv2 單按鈕 vs Lv2->Lv3 A/B 雙覺醒分支卡片（結構鍵穩定，原地更新絕不吞點擊！）
+  // 四階進程面板（嚴格結構鍵 + 原地更新，絕不重建 DOM 吞點擊！）
   const singleRow = $('tower-upgrade-single');
+  const promoWrap = $('tower-promo-wrap');
   const branchWrap = $('tower-branch-wrap');
-  const branches = Array.isArray(g.branches) ? g.branches : [];
   const levelChanged = lastTowerLevelShown !== null && lastTowerLevelShown !== t.level;
   lastTowerLevelShown = t.level;
 
-  if (t.level === 2 && upCost !== null && branches.length >= 2 && activeSlot) {
+  if (t.level === 2 && activeSlot) {
+    // Lv.2 → Lv.3：晉升三國名將坐鎮
     singleRow.classList.add('hidden');
+    branchWrap.classList.add('hidden');
+    promoWrap.classList.remove('hidden');
+    lastBranchGridKey = '';
+
+    const cands = (typeof engine.getPromotionCandidates === 'function' ? engine.getPromotionCandidates(t) : []) || [];
+    const promoKey = `${activeSlot.id}:lv2:${cands.map((c) => c.id).join(',')}`;
+    const promoGrid = $('tower-promo-grid');
+    if (promoKey !== lastPromoGridKey) {
+      lastPromoGridKey = promoKey;
+      if (cands.length === 0) {
+        promoGrid.innerHTML = `<div class="promo-empty">目前編隊尚無可晉升之同兵種名將（請確認陣容編隊）</div>`;
+      } else {
+        promoGrid.innerHTML = cands.map((cand) => {
+          const cf = FACTIONS[cand.faction] || { short: '', color: '#57534e' };
+          const pCost = getPromotionCost(cand);
+          const cSpec = resolveAutoSkillSpec(cand);
+          const tactic = getTacticSummary(cand);
+          return `
+            <button class="promo-card" data-gid="${esc(cand.id)}" title="${esc(cand.name)}｜${esc(cand.passive || '')}｜招牌技：${esc(cSpec.name)}">
+              <span class="promo-fac" style="background:${esc(cf.color)}">${esc(cf.short)}</span>
+              <img src="${esc(cand.img)}" alt="${esc(cand.name)}" />
+              <span class="promo-name">${esc(cand.name)}</span>
+              <span class="promo-skill">⚡ ${esc(cSpec.name)}</span>
+              <span class="promo-tactic">${esc(tactic)}</span>
+              <span class="promo-cost">晉升 💰${pCost}</span>
+            </button>`;
+        }).join('');
+      }
+    }
+
+    promoGrid.querySelectorAll('.promo-card').forEach((btn) => {
+      const cand = GENERAL_MAP[btn.dataset.gid];
+      if (!cand) return;
+      const pCost = getPromotionCost(cand);
+      const nextDisabled = (engine.gold ?? 0) < pCost;
+      if (btn.disabled !== nextDisabled) btn.disabled = nextDisabled;
+      const costEl = btn.querySelector('.promo-cost');
+      const costTxt = `晉升 💰${pCost}`;
+      if (costEl && costEl.textContent !== costTxt) costEl.textContent = costTxt;
+    });
+
+    const sellPromoTxt = `拆除 +${sellRefund}`;
+    const sellPromoBtn = $('btn-tower-sell-promo');
+    if (sellPromoBtn.textContent !== sellPromoTxt) sellPromoBtn.textContent = sellPromoTxt;
+  } else if (t.level === 3 && g && upCost !== null && Array.isArray(g.branches) && g.branches.length >= 2 && activeSlot) {
+    // Lv.3 → Lv.4：A/B 雙神將覺醒分支
+    singleRow.classList.add('hidden');
+    promoWrap.classList.add('hidden');
     branchWrap.classList.remove('hidden');
+    lastPromoGridKey = '';
+
     const costTxt = `💰${upCost}`;
     const costEl = $('tower-branch-cost');
     if (costEl.textContent !== costTxt) costEl.textContent = costTxt;
 
-    const branchKey = `${activeSlot.id}:${g.id}:${t.level}`;
+    const branchKey = `${activeSlot.id}:${g.id}:lv3`;
     const grid = $('tower-branch-grid');
     if (branchKey !== lastBranchGridKey) {
       lastBranchGridKey = branchKey;
-      grid.innerHTML = branches.map((br, i) => `
+      grid.innerHTML = g.branches.map((br, i) => `
         <button class="branch-card ${i === 1 ? 'branch-b' : ''}" data-branch="${esc(br.id)}">
-          <span class="branch-tag">分支 ${esc(br.id)}</span>
+          <span class="branch-tag">覺醒分支 ${esc(br.id)}</span>
           <span class="branch-name">${esc(br.name)}</span>
           <span class="branch-desc">${esc(br.desc)}</span>
           <span class="branch-cta">⚡ 點此覺醒（💰${upCost}）</span>
         </button>`).join('');
     }
-    const affordable = engine.gold >= upCost;
+    const affordable = (engine.gold ?? 0) >= upCost;
     const ctaTxt = `⚡ 點此覺醒（💰${upCost}）`;
     grid.querySelectorAll('.branch-card').forEach((btn) => {
       if (btn.disabled !== !affordable) btn.disabled = !affordable;
@@ -2092,34 +2480,50 @@ function refreshTowerPopover(t) {
     const sellBranchBtn = $('btn-tower-sell-branch');
     if (sellBranchBtn.textContent !== sellTxt) sellBranchBtn.textContent = sellTxt;
   } else {
+    // Lv.1 → Lv.2 升級，或 Lv.4 已覺醒滿級
+    lastPromoGridKey = '';
     lastBranchGridKey = '';
+    promoWrap.classList.add('hidden');
     branchWrap.classList.add('hidden');
     singleRow.classList.remove('hidden');
+
     const upBtn = $('btn-tower-upgrade');
-    if (upCost === null) {
+    if (upCost === null || t.level >= 4) {
       upBtn.disabled = true;
       const maxTxt = chosenBranchName ? `已覺醒：${chosenBranchName}` : '已滿級';
       if (upBtn.textContent !== maxTxt) upBtn.textContent = maxTxt;
     } else {
-      const nextDisabled = engine.gold < upCost;
+      const nextDisabled = (engine.gold ?? 0) < upCost;
       if (upBtn.disabled !== nextDisabled) upBtn.disabled = nextDisabled;
       const upTxt = `升級 Lv.${t.level + 1} 💰${upCost}`;
       if (upBtn.textContent !== upTxt) upBtn.textContent = upTxt;
     }
-    const sellTxt = `遣散 +${sellRefund}`;
+    const sellTxt = `${g ? '遣散' : '拆除'} +${sellRefund}`;
     const sellBtn = $('btn-tower-sell');
     if (sellBtn.textContent !== sellTxt) sellBtn.textContent = sellTxt;
   }
 
   if (levelChanged && activeSlot && !$('tower-popover').classList.contains('hidden')) {
-    positionPopover($('tower-popover'), activeSlot.x, activeSlot.y, 440);
+    positionPopover($('tower-popover'), activeSlot.x, activeSlot.y, 460);
   }
 }
 
-// 單一穩定事件委派監聽器，確保高頻 HUD 刷新永不遺失覺醒分支點擊
+// 單一穩定事件委派監聽器：Lv.2→Lv.3 名將晉升
+$('tower-promo-grid').addEventListener('click', (e) => {
+  const btn = e.target.closest('.promo-card');
+  if (!btn || btn.disabled || !activeSlot) return;
+  audio.unlock();
+  if (engine.upgradeTower(activeSlot.id, btn.dataset.gid)) {
+    const updated = engine.getTowerAtSlot(activeSlot.id);
+    if (updated) refreshTowerPopover(updated);
+  }
+});
+
+// 單一穩定事件委派監聽器：Lv.3→Lv.4 A/B 神將覺醒
 $('tower-branch-grid').addEventListener('click', (e) => {
   const btn = e.target.closest('.branch-card');
   if (!btn || btn.disabled || !activeSlot) return;
+  audio.unlock();
   if (engine.upgradeTower(activeSlot.id, btn.dataset.branch)) {
     const updated = engine.getTowerAtSlot(activeSlot.id);
     if (updated) refreshTowerPopover(updated);
@@ -2150,6 +2554,7 @@ $('btn-tower-ult').addEventListener('click', () => {
 
 $('btn-tower-upgrade').addEventListener('click', () => {
   if (!activeSlot) return;
+  audio.unlock();
   engine.upgradeTower(activeSlot.id);
   const t = engine.getTowerAtSlot(activeSlot.id);
   if (t) refreshTowerPopover(t);
@@ -2162,6 +2567,7 @@ function handleSellTower() {
   }
 }
 $('btn-tower-sell').addEventListener('click', handleSellTower);
+$('btn-tower-sell-promo').addEventListener('click', handleSellTower);
 $('btn-tower-sell-branch').addEventListener('click', handleSellTower);
 
 // ==================== 竹簡政令三選一 (#modal-decree) ====================
@@ -2319,10 +2725,11 @@ document.addEventListener('keydown', (e) => {
 
   const lower = key.toLowerCase();
 
-  // Esc：取消瞄準／駐守旗，否則關閉浮動選單或非強制彈窗
+  // Esc：取消主將調遣／瞄準／駐守旗，否則關閉浮動選單或非強制彈窗
   if (key === 'Escape') {
     if (isBattleScreen()) {
-      if (lastHud?.rallyingSlotId || lastHud?.aiming) {
+      if (lastHud?.aimingHeroMove || lastHud?.rallyingSlotId || lastHud?.aiming) {
+        engine.cancelHeroMoveMode?.();
         engine.cancelRallyPlacement?.();
         if (engine.aimingStratagem !== undefined) engine.aimingStratagem = null;
         engine.emitHud?.();
@@ -2341,6 +2748,7 @@ document.addEventListener('keydown', (e) => {
       for (const id of ['modal-hall', 'modal-taixue', 'modal-codex', 'modal-roster', 'modal-maps']) {
         if (!$(id).classList.contains('hidden')) {
           $(id).classList.add('hidden');
+          syncRigPreviewLoop();
           audio.playUiClick();
           e.preventDefault();
           return;
@@ -2364,7 +2772,44 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
-  // 1-9：底部 #hero-dock 武將施放無雙
+  // Tab：切換親征主將調遣移動模式
+  if (key === 'Tab') {
+    e.preventDefault();
+    audio.unlock();
+    audio.playUiClick();
+    if (lastHud?.aimingHeroMove) {
+      engine.cancelHeroMoveMode?.();
+    } else {
+      engine.startHeroMoveMode?.();
+    }
+    return;
+  }
+
+  // 建設台開啟時：1-4 建造四大基礎兵塔，5 建造軍糧屯田所（優先於 hero-dock 無雙快捷鍵）
+  if (!$('build-popover').classList.contains('hidden') && activeSlot) {
+    if (key >= '1' && key <= '4') {
+      const idx = parseInt(key, 10) - 1;
+      const role = BASE_TOWER_ORDER[idx];
+      if (role) {
+        e.preventDefault();
+        audio.unlock();
+        if (typeof engine.buildBaseTower === 'function' && engine.buildBaseTower(activeSlot.id, role)) {
+          closePopovers();
+        }
+      }
+      return;
+    }
+    if (key === '5') {
+      e.preventDefault();
+      audio.unlock();
+      if (typeof engine.buildGranary === 'function' && engine.buildGranary(activeSlot.id)) {
+        closePopovers();
+      }
+      return;
+    }
+  }
+
+  // 1-9：底部 #hero-dock 已晉升名將施放無雙
   if (key >= '1' && key <= '9') {
     const idx = parseInt(key, 10) - 1;
     const t = lastHud?.deployedTowers?.[idx];
@@ -2376,8 +2821,20 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
-  // Q / W / E：三大錦囊
-  if (lower === 'q') {
+  // C / V：親征主將戰技與無雙；R / Q / W / E：四大錦囊
+  if (lower === 'c') {
+    e.preventDefault();
+    audio.unlock();
+    engine.triggerHeroSkill?.();
+  } else if (lower === 'v') {
+    e.preventDefault();
+    audio.unlock();
+    engine.triggerHeroUltimate?.();
+  } else if (lower === 'r') {
+    e.preventDefault();
+    audio.unlock();
+    engine.activateStratagem('reinforce');
+  } else if (lower === 'q') {
     e.preventDefault();
     audio.unlock();
     engine.activateStratagem('fire');

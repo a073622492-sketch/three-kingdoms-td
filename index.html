@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>三國守城錄：墨卷群雄 v2.1</title>
+  <title>三國守城錄：墨卷群雄 v3.0</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect x='4' y='4' width='56' height='56' rx='10' fill='%23a8281c' stroke='%23f6d365' stroke-width='3'/><rect x='9' y='9' width='46' height='46' rx='6' fill='none' stroke='%23fef3c7' stroke-opacity='0.6' stroke-width='1.5'/><text x='32' y='44' font-size='34' font-weight='bold' text-anchor='middle' fill='%23fef3c7' font-family='serif'>守</text></svg>" />
   <link rel="stylesheet" href="css/style.css" />
 </head>
@@ -27,7 +27,7 @@
           <button class="seal-nav-pill" id="btn-open-taixue" title="消耗戰功研讀太學兵法">
             <span class="seal-dot jade">學</span>太學兵法
           </button>
-          <button class="seal-nav-pill" id="btn-open-codex" title="48 名將、18 敵軍與 8 大首領圖鑑">
+          <button class="seal-nav-pill" id="btn-open-codex" title="48 名將、19 敵軍與 8 大首領圖鑑">
             <span class="seal-dot gold">鑑</span>三國圖鑑
           </button>
           <div class="merit-badge" id="title-merit-badge" title="累積戰功（用於招募名將與升級太學）">
@@ -45,7 +45,7 @@
           <button class="ink-pill fs-btn" id="btn-title-fullscreen" title="切換全螢幕 (F11)">⛶ 全螢幕</button>
         </div>
 
-        <div class="title-hint" id="title-hint">四大戰役 × 48 高清名將 × 強化難度 v2.1｜點擊下方按鈕出征</div>
+        <div class="title-hint" id="title-hint">四大基礎塔晉升名將 × 親征主將 × 12秒義兵 × 全角色骨骼動作 v3.0｜點擊下方按鈕出征</div>
       </div>
     </section>
 
@@ -119,20 +119,60 @@
           </div>
         </aside>
 
-        <!-- 底部：已上陣武將速控列 (#hero-dock) -->
+        <!-- 左下：親征主將指揮卡 -->
+        <aside id="hero-command-card" class="hero-command-card hidden" aria-label="親征主將指令">
+          <div class="hero-cmd-top">
+            <div class="hero-cmd-portrait">
+              <img id="hero-cmd-img" src="assets/generals/zhao_yun.webp" alt="親征主將" />
+              <span class="hero-cmd-respawn hidden" id="hero-cmd-respawn">0s</span>
+            </div>
+            <div class="hero-cmd-info">
+              <div class="hero-cmd-name" id="hero-cmd-name">👑 趙雲 Lv.1</div>
+              <div class="hero-cmd-hp-row">
+                <div class="hero-cmd-hp-track">
+                  <div class="hero-cmd-hp-fill" id="hero-cmd-hp-fill" style="width:100%"></div>
+                </div>
+                <span class="hero-cmd-hp-text" id="hero-cmd-hp-text">600/600</span>
+              </div>
+              <div class="hero-cmd-xp-track" title="主將經驗值">
+                <div class="hero-cmd-xp-fill" id="hero-cmd-xp-fill" style="width:0%"></div>
+              </div>
+            </div>
+          </div>
+          <div class="hero-cmd-btns">
+            <button class="hero-cmd-btn move" id="btn-hero-move" title="調遣親征主將移動 [Tab] 或戰場右鍵點擊">📍 調遣 [Tab]</button>
+            <button class="hero-cmd-btn skill" id="btn-hero-skill" title="施放主將主動戰技 [C]">
+              <span>⚡ 戰技 [C]</span>
+              <span class="hero-btn-cd" id="hero-skill-cd">就緒</span>
+            </button>
+            <button class="hero-cmd-btn ult" id="btn-hero-ult" title="施放主將無雙大招 [V]">
+              <span>🔥 無雙 [V]</span>
+              <span class="hero-btn-cd" id="hero-ult-cd">就緒</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- 底部：已晉升名將速控列 (#hero-dock) -->
         <div class="hero-dock-wrap">
           <div id="hero-dock" class="hero-dock">
             <button class="auto-ult-chip" id="btn-auto-ult" title="敵軍進入射程且怒氣滿時自動施放無雙">
               <span class="auto-dot"></span>自動無雙
             </button>
             <div class="hero-dock-slots" id="hero-dock-slots">
-              <span class="dock-empty">點擊戰場空地招募武將或屯田</span>
+              <span class="dock-empty">Lv.3 晉升名將後可速控無雙</span>
             </div>
           </div>
         </div>
 
-        <!-- 右下：三大全軍錦囊（[Q] / [W] / [E]） -->
+        <!-- 右下：四大全軍錦囊（[R] / [Q] / [W] / [E]） -->
         <div class="hud-stratagems">
+          <button class="strat-btn reinforce" id="strat-reinforce" data-strat="reinforce" title="召集義兵 [R]：免費部署 3 名義兵攔路並投矛防空（12s CD）">
+            <span class="strat-key">R</span>
+            <span class="strat-cd-overlay" id="cd-ov-reinforce"></span>
+            <span class="strat-icon">🛡️</span>
+            <span class="strat-name">召集義兵</span>
+            <span class="strat-cd" id="cd-reinforce">就緒</span>
+          </button>
           <button class="strat-btn" id="strat-fire" data-strat="fire" title="火攻計 [Q]：指定區域烈焰轟炸">
             <span class="strat-key">Q</span>
             <span class="strat-cd-overlay" id="cd-ov-fire"></span>
@@ -156,11 +196,11 @@
           </button>
         </div>
 
-        <!-- 建塔超寬部署台（橫向卷軸，軍糧屯田所 + 玩家編隊高清大圖） -->
+        <!-- 建塔超寬部署台（KR 5 卡：四大基礎兵塔 [1]-[4] + 軍糧屯田所 [5]） -->
         <div id="build-popover" class="popover build-bench hidden">
           <div class="popover-head bench-head">
             <div class="popover-title-col">
-              <span id="build-slot-label">招募武將</span>
+              <span id="build-slot-label">建造基礎兵塔／屯田</span>
               <span class="slot-bonus-tag hidden" id="build-slot-bonus"></span>
             </div>
             <div class="bench-head-right">
@@ -170,13 +210,14 @@
           </div>
           <div class="build-trial-note hidden" id="build-trial-note"></div>
           <div class="build-bench-body">
-            <button class="granary-build-card" id="btn-build-granary">
+            <div id="build-grid" class="build-grid kr-base-grid"></div>
+            <button class="granary-build-card" id="btn-build-granary" title="建造軍糧屯田所 [5]：每波固定收益並滾存利息">
+              <span class="kr-hotkey">5</span>
               <span class="gb-icon">🌾</span>
               <strong class="gb-title">軍糧屯田所</strong>
               <span class="gb-cost" id="granary-build-cost">💰90</span>
               <small class="gb-desc">Lv.1~3 每波固定<br /><strong>+55 / +95 / +150</strong><br />軍餉並滾存利息</small>
             </button>
-            <div id="build-grid" class="build-grid"></div>
           </div>
         </div>
 
@@ -196,16 +237,17 @@
           </div>
         </div>
 
-        <!-- 武將指揮大面板（高清肖像／狀態／駐守／集火／破封／無雙／穩定不閃跳雙覺醒分支） -->
+        <!-- 四階兵塔與名將指揮面板（Lv.1→Lv.2 強化／Lv.2→Lv.3 晉升名將／Lv.3→Lv.4 A/B 神將覺醒） -->
         <div id="tower-popover" class="popover tower-popover hidden">
           <div class="popover-head">
-            <span id="tower-title">關羽 Lv.1</span>
+            <span id="tower-title">刀盾兵營 Lv.1</span>
             <button class="popover-close" id="btn-close-tower" title="關閉 (Esc)">✕</button>
           </div>
           <div class="seal-warning hidden" id="tower-seal-warning"></div>
           <div class="tower-info">
             <div class="tower-portrait-box">
               <img id="tower-img" src="" alt="" />
+              <div id="tower-base-emblem" class="tower-base-emblem hidden"></div>
               <span class="tower-tr-badge hidden" id="tower-tr-badge"></span>
             </div>
             <div class="tower-detail">
@@ -213,27 +255,34 @@
               <div id="tower-stats" class="tower-stats-grid"></div>
               <div id="tower-vanguard-hp" class="vanguard-hp-wrap hidden">
                 <div class="vhp-label">
-                  <span id="tower-hp-text">HP 900/900</span>
+                  <span id="tower-hp-text">親兵存活 3/3</span>
                   <span id="tower-block-text">阻擋 3</span>
                 </div>
                 <div class="vhp-track"><div class="vhp-fill" id="tower-hp-fill"></div></div>
               </div>
+              <div id="tower-autoskill" class="autoskill-pill hidden"></div>
               <div id="tower-passive" class="tower-passive"></div>
             </div>
           </div>
           <div class="tower-tactical-row">
             <button class="ink-btn tactical hidden" id="btn-tower-rally">🚩 調整駐守點</button>
             <button class="ink-btn tactical hidden" id="btn-tower-target">🎯 集火：最前</button>
-            <button class="ink-btn gold" id="btn-tower-ult">無雙大招</button>
+            <button class="ink-btn gold hidden" id="btn-tower-ult">無雙大招</button>
           </div>
-          <!-- Lv1->Lv2 單一升級按鈕 -->
+          <!-- Lv1->Lv2 單一升級按鈕 / Lv4 已覺醒狀態 -->
           <div class="tower-upgrade-row" id="tower-upgrade-single">
             <button class="ink-btn green" id="btn-tower-upgrade">升級</button>
-            <button class="ink-btn red" id="btn-tower-sell">遣散</button>
+            <button class="ink-btn red" id="btn-tower-sell">拆除</button>
           </div>
-          <!-- Lv2->Lv3 A/B 雙覺醒分支選擇卡片（原地更新，絕不重建 DOM 吞點擊） -->
+          <!-- Lv2->Lv3 晉升三國名將坐鎮（原地更新，絕不重建 DOM 吞點擊） -->
+          <div class="tower-promo-wrap hidden" id="tower-promo-wrap">
+            <div class="promo-head">⭐ 晉升三國名將坐鎮（擇一）</div>
+            <div class="promo-grid" id="tower-promo-grid"></div>
+            <button class="ink-btn red branch-sell-btn" id="btn-tower-sell-promo">拆除</button>
+          </div>
+          <!-- Lv3->Lv4 A/B 雙覺醒分支選擇卡片（原地更新，絕不重建 DOM 吞點擊） -->
           <div class="tower-branch-wrap hidden" id="tower-branch-wrap">
-            <div class="branch-head">⚡ 覺醒分支擇一（<span id="tower-branch-cost">💰0</span>）</div>
+            <div class="branch-head">⚡ 神將覺醒分支擇一（<span id="tower-branch-cost">💰0</span>）</div>
             <div class="branch-grid" id="tower-branch-grid"></div>
             <button class="ink-btn red branch-sell-btn" id="btn-tower-sell-branch">遣散</button>
           </div>
@@ -277,7 +326,7 @@
         <div class="modal-head">
           <div>
             <h2>武將陣容編隊 <span class="badge-count" id="squad-count">12 / 12</span></h2>
-            <p class="sub">挑選 <strong>1～12 位</strong>主力出戰，滑鼠移過或點擊卡牌於左側鑑賞大圖與覺醒雙分支！</p>
+            <p class="sub">挑選 <strong>1～12 位</strong>主力出戰（Lv.2 塔晉升名將池），並可 <strong>👑 欽點親征主將</strong>！左側可預覽即時骨骼動作。</p>
           </div>
           <div class="head-actions">
             <button class="ink-btn" id="btn-roster-to-hall">聚賢閣＆寶物</button>
@@ -318,7 +367,7 @@
         <div class="modal-head">
           <div>
             <h2>戰役關卡選擇</h2>
-            <p class="sub">四大名戰全解鎖｜v2.1 全面提升 2 階難度，支援無盡血戰與史實試煉詞綴！</p>
+            <p class="sub">四大名戰全解鎖｜v3.0 四大基礎塔晉升名將、親征主將、互動機關與空中天燈奇襲！</p>
           </div>
           <button class="ink-btn" id="btn-close-maps">關閉</button>
         </div>
@@ -411,14 +460,14 @@
         <div class="modal-head">
           <div>
             <h2>三國圖鑑</h2>
-            <p class="sub">詳列 48 位高清名將之專屬特性、Lv.3 覺醒雙分支與連攜組合，以及 18 種敵軍與 8 大首領情報。</p>
+            <p class="sub">詳列 48 位高清名將之專屬特性、自動招牌技、Lv.4 覺醒雙分支與連攜組合，以及 19 種敵軍與 8 大首領情報。</p>
           </div>
           <button class="ink-btn" id="btn-close-codex">關閉</button>
         </div>
 
         <div class="modal-tabs" id="codex-tabs">
           <button class="tab-btn active" data-tab="generals">名將譜（48）</button>
-          <button class="tab-btn" data-tab="enemies">敵軍與首領（18+8）</button>
+          <button class="tab-btn" data-tab="enemies">敵軍與首領（19+8）</button>
         </div>
 
         <div class="tab-panel active" id="codex-panel-generals">

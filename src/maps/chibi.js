@@ -52,4 +52,7 @@ export const chibi = {
     { id: 's11', x: 0.728, y: 0.225, type: 'camp', label: '水寨北翼' },
     { id: 's12', x: 0.855, y: 0.305, type: 'camp', label: '水寨南翼' },
   ],
+  interactables: [
+    { id: 'chibi_fireship', name: '硫磺火船', icon: '⛵', x: 0.455, y: 0.565, cost: 0, cooldown: 20, radius: 140, effectType: 'fire_ship', desc: '點燃火船引爆中央鐵索連環船陣' },
+  ],
 };

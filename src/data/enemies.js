@@ -1,7 +1,7 @@
-// 18 種敵軍 + 8 大戰役首領 BOSS 資料定義 v2.1（威脅與傷害全面上修）
+// 19 種敵軍 + 8 大戰役首領 BOSS 資料定義 v3.0（含遠程停射、翻躍與空中天燈奇兵）
 
 export const ENEMIES = {
-  // ==================== 基礎 / 精英敵軍 (18) ====================
+  // ==================== 基礎 / 精英敵軍 (19) ====================
   infantry: {
     id: 'infantry', name: '黃巾輕步兵', hp: 110, speed: 62, armor: 0.05, magRes: 0.0, reward: 12, leak: 1, scale: 0.92,
     blockCost: 1, meleeDmg: 30, meleeRate: 0.95, weaknessTag: '基礎步卒・範圍清場',
@@ -19,7 +19,7 @@ export const ENEMIES = {
   },
   archer: {
     id: 'archer', name: '遊騎弓手', hp: 128, speed: 78, armor: 0.08, magRes: 0.12, reward: 16, leak: 1, scale: 0.94,
-    blockCost: 1, meleeDmg: 34, meleeRate: 1.05, weaknessTag: '脆皮・速戰速決',
+    blockCost: 1, meleeDmg: 34, meleeRate: 1.05, stopAndShoot: true, shootRange: 168, weaknessTag: '脆皮・速戰速決',
     img: 'assets/enemies/archer.webp', desc: '機動偏快，身板較脆',
   },
   healer: {
@@ -59,7 +59,7 @@ export const ENEMIES = {
   },
   shaman: {
     id: 'shaman', name: '黑巫巫師', hp: 278, speed: 54, armor: 0.12, magRes: 0.52, reward: 34, leak: 1, scale: 1.02,
-    auraMagRes: 0.25, elite: true, blockCost: 1, meleeDmg: 39, meleeRate: 0.85, weaknessTag: '減傷光環・懼物理神射',
+    auraMagRes: 0.25, elite: true, blockCost: 1, meleeDmg: 39, meleeRate: 0.85, stopAndShoot: true, shootRange: 168, weaknessTag: '減傷光環・懼物理神射',
     img: 'assets/enemies/shaman.webp', desc: '高魔防＋減傷光環',
   },
   rattan_armor: {
@@ -79,18 +79,24 @@ export const ENEMIES = {
   },
   shadow_assassin: {
     id: 'shadow_assassin', name: '暗影女死士', hp: 180, speed: 124, armor: 0.08, magRes: 0.2, reward: 26, leak: 1, scale: 0.96,
-    evade: 0.3, elite: true, blockCost: 1, meleeDmg: 78, meleeRate: 1.4, weaknessTag: '極速高閃・懼範圍技',
+    evade: 0.3, elite: true, blockCost: 1, meleeDmg: 78, meleeRate: 1.4, vaultLeap: true, weaknessTag: '極速高閃・懼範圍技',
     img: 'assets/enemies/shadow_assassin.webp', desc: '極速＋30% 閃避',
   },
   yellow_priestess: {
     id: 'yellow_priestess', name: '黃巾女巫祝', hp: 242, speed: 60, armor: 0.1, magRes: 0.42, reward: 30, leak: 1, scale: 1.0,
-    healer: true, blockCost: 1, meleeDmg: 36, meleeRate: 0.85, weaknessTag: '強效群補・優先集火',
+    healer: true, blockCost: 1, meleeDmg: 36, meleeRate: 0.85, stopAndShoot: true, shootRange: 168, weaknessTag: '強效群補・優先集火',
     img: 'assets/enemies/yellow_priestess.webp', desc: '強效群體祈禱治療',
   },
   female_commander: {
     id: 'female_commander', name: '女將軍首領', hp: 600, speed: 68, armor: 0.3, magRes: 0.28, reward: 58, leak: 2, scale: 1.24,
     auraSpeed: 1.2, elite: true, blockCost: 2, meleeDmg: 92, meleeRate: 1.0, weaknessTag: '精英統帥・懼緩速集火',
     img: 'assets/enemies/female_commander.webp', desc: '精英統帥・督軍加速',
+  },
+  sky_scout: {
+    id: 'sky_scout', name: '天燈奇兵', hp: 152, speed: 84, armor: 0.05, magRes: 0.10,
+    reward: 22, leak: 1, scale: 0.94, flying: true, blockCost: 0, meleeDmg: 0, meleeRate: 1.0,
+    weaknessTag: '空中奇襲・需箭樓／法壇／投矛義兵',
+    img: 'assets/enemies/assassin.webp', desc: '乘天燈滑翔越過地面親兵，需遠程防空擊落',
   },
 
   // ==================== 8 大戰役首領 BOSS ====================

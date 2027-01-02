@@ -48,4 +48,7 @@ export const wuzhang = {
     { id: 's13', x: 0.672, y: 0.645, type: 'stone', label: '東南護壇台' },
     { id: 's14', x: 0.774, y: 0.658, type: 'stone', label: '東南營前石台' },
   ],
+  interactables: [
+    { id: 'wuzhang_lantern', name: '祈風孔明燈', icon: '🏮', x: 0.495, y: 0.530, cost: 0, cooldown: 18, radius: 150, effectType: 'star_lantern', desc: '七星燈充能 +28% 並降天雷轟擊 3 名敵軍' },
+  ],
 };

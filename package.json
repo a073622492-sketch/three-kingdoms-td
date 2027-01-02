@@ -1,7 +1,7 @@
 {
   "name": "three-kingdoms-td",
-  "version": "2.1.0",
-  "description": "三國守城錄：墨卷群雄 — 單機免安裝水墨三國塔防遊戲（48 名將自由編隊）",
+  "version": "3.0.0",
+  "description": "三國守城錄：墨卷群雄 — 單機免安裝水墨三國塔防遊戲（四大基礎塔晉升 48 名將 × 親征主將 × 骨骼動作 v3.0）",
   "main": "electron/main.js",
   "scripts": {
     "start": "electron .",

@@ -109,6 +109,7 @@ const ENEMY_LABELS = {
   shadow_assassin: '夜影刺客',
   yellow_priestess: '黃巾妖道',
   female_commander: '女將親衛',
+  sky_scout: '天燈奇兵',
 };
 
 const DEFAULT_INTERVAL = {
@@ -130,6 +131,7 @@ const DEFAULT_INTERVAL = {
   shadow_assassin: 0.70,
   yellow_priestess: 1.75,
   female_commander: 1.45,
+  sky_scout: 0.92,
 };
 
 const MIN_SPAWN_INTERVAL = 0.35;
@@ -196,21 +198,31 @@ function countScale(type, baseCount, mult = 1) {
   if (type === 'ram' || type === 'elephant') factor = 0.24;
   else if (type === 'iron_cavalry' || type === 'brute' || type === 'female_commander') factor = 0.44;
   else if (type === 'healer' || type === 'shaman' || type === 'flag_bearer' || type === 'yellow_priestess') factor = 0.30;
+  else if (type === 'sky_scout') factor = 0.36;
   else if (type === 'cavalry' || type === 'assassin' || type === 'shadow_assassin') factor = 0.62;
-  const maxCap = (type === 'ram' || type === 'elephant') ? 8 : 32;
+  const maxCap = (type === 'ram' || type === 'elephant') ? 8 : type === 'sky_scout' ? 12 : 32;
   return Math.min(maxCap, Math.max(type === 'ram' || type === 'elephant' ? 1 : 2, Math.round(baseCount * factor * mult)));
 }
 
 function buildHintForTypes(theme, types, waveNum) {
-  if (types.includes('rattan_armor') && theme.waveHints.rattan_armor) return theme.waveHints.rattan_armor;
-  if ((types.includes('yellow_priestess') || types.includes('shaman')) && theme.waveHints.yellow_priestess) return theme.waveHints.yellow_priestess;
-  if (types.includes('ram') && theme.waveHints.ram) return theme.waveHints.ram;
-  if (types.includes('healer') && theme.waveHints.healer) return theme.waveHints.healer;
-  if ((types.includes('shadow_assassin') || types.includes('assassin')) && theme.waveHints.assassin) return theme.waveHints.assassin;
-  if ((types.includes('cavalry') || types.includes('iron_cavalry')) && theme.waveHints.cavalry) return theme.waveHints.cavalry;
-  if (types.includes('shield') && theme.waveHints.shield) return theme.waveHints.shield;
-  if (waveNum % 4 === 0) return '運金糧車登場！擊破可獲高額軍餉與額外利息滾存。';
-  return theme.waveHints.default;
+  const hasSky = types.includes('sky_scout');
+  let baseHint = theme.waveHints.default;
+  if (types.includes('rattan_armor') && theme.waveHints.rattan_armor) baseHint = theme.waveHints.rattan_armor;
+  else if ((types.includes('yellow_priestess') || types.includes('shaman')) && theme.waveHints.yellow_priestess) baseHint = theme.waveHints.yellow_priestess;
+  else if (types.includes('ram') && theme.waveHints.ram) baseHint = theme.waveHints.ram;
+  else if (types.includes('healer') && theme.waveHints.healer) baseHint = theme.waveHints.healer;
+  else if ((types.includes('shadow_assassin') || types.includes('assassin')) && theme.waveHints.assassin) baseHint = theme.waveHints.assassin;
+  else if ((types.includes('cavalry') || types.includes('iron_cavalry')) && theme.waveHints.cavalry) baseHint = theme.waveHints.cavalry;
+  else if (types.includes('shield') && theme.waveHints.shield) baseHint = theme.waveHints.shield;
+  else if (waveNum % 4 === 0) baseHint = '運金糧車登場！擊破可獲高額軍餉與額外利息滾存。';
+
+  if (hasSky) {
+    if (waveNum === 4) {
+      return '空中天燈奇兵來襲！請部署箭樓／法壇／投矛義兵防空攔截。';
+    }
+    return `空中天燈奇兵來襲！${baseHint}`;
+  }
+  return baseHint;
 }
 
 function buildTitleFromTypes(waveNum, g1, g2, isGold = false) {
@@ -229,6 +241,7 @@ export function generateEndlessWave(map, waveNum) {
   const [midBossId, finalBossId] = getBossIds(map);
   const groups = [];
   const baseCount = Math.round(11 + w * 2.6);
+  const waveBoost = w >= 4 ? 1.12 : 1;
   const intervalMult = Math.max(0.45, 0.88 - (w - 1) * 0.02);
   const isBoss = w % 5 === 0;
   const cycle = Math.floor((w - 1) / 5);
@@ -249,8 +262,8 @@ export function generateEndlessWave(map, waveNum) {
 
     const esc1 = pickFromPool(theme.late, w, 0);
     const esc2 = pickFromPool(theme.mid, w, 1);
-    groups.push(makeGroup(map, esc1, countScale(esc1, baseCount, 0.90), scaledInterval(esc1, intervalMult), 0, 0));
-    groups.push(makeGroup(map, esc2, countScale(esc2, baseCount, 0.70), scaledInterval(esc2, intervalMult), 1, 0.9));
+    groups.push(makeGroup(map, esc1, Math.round(countScale(esc1, baseCount, 0.90) * waveBoost), scaledInterval(esc1, intervalMult), 0, 0));
+    groups.push(makeGroup(map, esc2, Math.round(countScale(esc2, baseCount, 0.70) * waveBoost), scaledInterval(esc2, intervalMult), 1, 0.9));
     groups.push(makeGroup(map, bossId, w >= 20 && w % 10 === 0 ? 2 : 1, scaledInterval(bossId, intervalMult, 5.2), 0, 2.2));
 
     if (w >= 10) {
@@ -260,21 +273,23 @@ export function generateEndlessWave(map, waveNum) {
       }
       const heavyPrimary = map.id === 'wuzhang' ? 'ram' : 'elephant';
       const heavySecondary = map.id === 'wuzhang' ? 'elephant' : 'ram';
-      groups.push(makeGroup(map, heavyPrimary, Math.min(4, 1 + Math.floor(w / 10)), scaledInterval(heavyPrimary, intervalMult), 0, 1.8));
+      groups.push(makeGroup(map, heavyPrimary, Math.round(Math.min(4, 1 + Math.floor(w / 10)) * waveBoost), scaledInterval(heavyPrimary, intervalMult), 0, 1.8));
       if (w >= 15) {
-        groups.push(makeGroup(map, heavySecondary, Math.min(4, 1 + Math.floor((w - 10) / 10)), scaledInterval(heavySecondary, intervalMult), 1, 2.8));
+        groups.push(makeGroup(map, heavySecondary, Math.round(Math.min(4, 1 + Math.floor((w - 10) / 10)) * waveBoost), scaledInterval(heavySecondary, intervalMult), 1, 2.8));
       }
-      groups.push(makeGroup(map, 'yellow_priestess', Math.min(4, 2 + Math.floor(w / 10)), scaledInterval('yellow_priestess', intervalMult), 1, 1.6));
-      groups.push(makeGroup(map, 'flag_bearer', 2, scaledInterval('flag_bearer', intervalMult), 0, 2.0));
+      groups.push(makeGroup(map, 'yellow_priestess', Math.round(Math.min(4, 2 + Math.floor(w / 10)) * waveBoost), scaledInterval('yellow_priestess', intervalMult), 1, 1.6));
+      groups.push(makeGroup(map, 'flag_bearer', Math.round(2 * waveBoost), scaledInterval('flag_bearer', intervalMult), 0, 2.0));
+      groups.push(makeGroup(map, 'sky_scout', Math.min(10, Math.round((2 + Math.floor(w / 5)) * waveBoost)), scaledInterval('sky_scout', intervalMult), 1, 2.4));
       groups.push(makeGroup(map, sideBoss, 1, scaledInterval(sideBoss, intervalMult, 4.4), 1, 3.6));
     } else {
-      groups.push(makeGroup(map, 'flag_bearer', 2, scaledInterval('flag_bearer', intervalMult), 1, 1.8));
+      groups.push(makeGroup(map, 'flag_bearer', Math.round(2 * waveBoost), scaledInterval('flag_bearer', intervalMult), 1, 1.8));
+      groups.push(makeGroup(map, 'sky_scout', Math.round(3 * waveBoost), scaledInterval('sky_scout', intervalMult), 1, 2.2));
     }
 
     title = w >= 10 ? `無盡第 ${w} 波・雙首領壓境` : `無盡第 ${w} 波・首領壓境`;
     hint = bossId === 'boss_sima_yi' || bossId === 'boss_deng_ai'
-      ? '留意封印技能！受封塔位可連續點擊強行擊碎解封！'
-      : '無盡首領附帶強襲技能，務必搭配軍令加成與無雙連攜！';
+      ? '留意封印技能與空中天燈奇兵來襲！受封塔位可連續點擊強行擊碎解封！'
+      : '無盡首領附帶強襲技能，且空中天燈奇兵來襲！務必備好防空與無雙連攜！';
   } else if (w === 1) {
     groups.push(makeGroup(map, 'infantry', 11, scaledInterval('infantry', intervalMult, 0.88), 0, 0));
     if (map.paths.length > 1) {
@@ -290,19 +305,26 @@ export function generateEndlessWave(map, waveNum) {
     let g2 = pickFromPool(pool, w, 1);
     if (g2 === g1) g2 = pickFromPool(theme.mid, w + 1, 2);
 
-    groups.push(makeGroup(map, g1, countScale(g1, baseCount, 0.98), scaledInterval(g1, intervalMult), w % 2, 0));
-    groups.push(makeGroup(map, g2, countScale(g2, baseCount, 0.78), scaledInterval(g2, intervalMult), w + 1, 1.2));
+    groups.push(makeGroup(map, g1, Math.round(countScale(g1, baseCount, 0.98) * waveBoost), scaledInterval(g1, intervalMult), w % 2, 0));
+    groups.push(makeGroup(map, g2, Math.round(countScale(g2, baseCount, 0.78) * waveBoost), scaledInterval(g2, intervalMult), w + 1, 1.2));
 
     if (w >= 5) {
       const g3 = pickFromPool(theme.late, w + 2, 3);
-      groups.push(makeGroup(map, g3, countScale(g3, baseCount, 0.50), scaledInterval(g3, intervalMult), w, 2.6));
+      groups.push(makeGroup(map, g3, Math.round(countScale(g3, baseCount, 0.50) * waveBoost), scaledInterval(g3, intervalMult), w, 2.6));
+    }
+
+    const hintTypes = [g1, g2];
+    if (w >= 4) {
+      const skyCount = Math.min(12, Math.max(2, Math.round((2 + Math.floor((w - 3) * 0.8)) * waveBoost)));
+      groups.push(makeGroup(map, 'sky_scout', skyCount, scaledInterval('sky_scout', intervalMult), w % 2, 1.6));
+      hintTypes.push('sky_scout');
     }
 
     if (w >= 10) {
       const heavy = map.id === 'chibi' ? 'elephant' : (w % 2 === 0 ? 'elephant' : 'ram');
       const escort = w % 2 === 0 ? 'yellow_priestess' : 'flag_bearer';
-      groups.push(makeGroup(map, heavy, Math.min(4, 1 + Math.floor((w - 8) / 6)), scaledInterval(heavy, intervalMult), w % 2, 2.8));
-      groups.push(makeGroup(map, escort, 2, scaledInterval(escort, intervalMult), w + 1, 2.2));
+      groups.push(makeGroup(map, heavy, Math.round(Math.min(4, 1 + Math.floor((w - 8) / 6)) * waveBoost), scaledInterval(heavy, intervalMult), w % 2, 2.8));
+      groups.push(makeGroup(map, escort, Math.round(2 * waveBoost), scaledInterval(escort, intervalMult), w + 1, 2.2));
     }
 
     const isGold = w % 4 === 0;
@@ -311,7 +333,7 @@ export function generateEndlessWave(map, waveNum) {
     }
 
     title = buildTitleFromTypes(w, g1, g2, isGold).replace(`第 ${w} 波`, `無盡第 ${w} 波`);
-    hint = buildHintForTypes(theme, [g1, g2], w);
+    hint = buildHintForTypes(theme, hintTypes, w);
   }
 
   const decreeAfter = (w % 3 === 0) || isBoss;
@@ -331,7 +353,7 @@ export function generateEndlessWave(map, waveNum) {
 }
 
 /**
- * 依據關卡與難度動態生成戰役波次（支援 18 種敵軍＋專屬雙首領＋無盡血戰）
+ * 依據關卡與難度動態生成戰役波次（支援 19 種敵軍＋專屬雙首領＋無盡血戰）
  */
 export function buildWavesForDifficulty(map, diff, trialId = null) {
   if (diff?.isEndless) {
@@ -354,6 +376,7 @@ export function buildWavesForDifficulty(map, diff, trialId = null) {
     const p = w / total;
     const groups = [];
     const baseCount = Math.round(9 + w * 2.5);
+    const waveBoost = w >= 4 ? 1.12 : 1;
     let title;
     let hint;
 
@@ -379,33 +402,41 @@ export function buildWavesForDifficulty(map, diff, trialId = null) {
     } else if (isMidBoss) {
       const escort1 = map.id === 'chibi' ? 'rattan_armor' : map.id === 'changban' ? 'cavalry' : 'shield';
       const escort2 = map.id === 'chibi' ? 'yellow_priestess' : 'healer';
-      const esc1Count = 6 + Math.floor(w * 0.6) + (diff.id === 'hell' ? 4 : diff.id === 'hard' ? 2 : 0);
-      const esc2Count = diff.id === 'hell' ? 5 : diff.id === 'hard' ? 4 : 3;
+      const esc1Count = Math.round((6 + Math.floor(w * 0.6) + (diff.id === 'hell' ? 4 : diff.id === 'hard' ? 2 : 0)) * waveBoost);
+      const esc2Count = Math.round((diff.id === 'hell' ? 5 : diff.id === 'hard' ? 4 : 3) * waveBoost);
       groups.push(makeGroup(map, escort1, esc1Count, scaledInterval(escort1, intervalMult), 0, 0));
       groups.push(makeGroup(map, escort2, esc2Count, scaledInterval(escort2, intervalMult), 1, 0.9));
       if (diff.id === 'hard' || diff.id === 'hell') {
         const heavy = map.id === 'wuzhang' ? 'ram' : 'elephant';
-        groups.push(makeGroup(map, heavy, diff.id === 'hell' ? 2 : 1, scaledInterval(heavy, intervalMult), 0, 1.8));
-        groups.push(makeGroup(map, 'flag_bearer', diff.id === 'hell' ? 2 : 1, scaledInterval('flag_bearer', intervalMult), 1, 1.6));
+        groups.push(makeGroup(map, heavy, Math.round((diff.id === 'hell' ? 2 : 1) * waveBoost), scaledInterval(heavy, intervalMult), 0, 1.8));
+        groups.push(makeGroup(map, 'flag_bearer', Math.round((diff.id === 'hell' ? 2 : 1) * waveBoost), scaledInterval('flag_bearer', intervalMult), 1, 1.6));
+      }
+      if (w >= 4) {
+        const skyCount = Math.round((diff.id === 'hell' ? 4 : diff.id === 'hard' ? 3 : 2) * waveBoost);
+        groups.push(makeGroup(map, 'sky_scout', skyCount, scaledInterval('sky_scout', intervalMult), 1, 2.0));
       }
       groups.push(makeGroup(map, midBossId, 1, scaledInterval(midBossId, intervalMult, 1.0), 0, 2.5));
       title = `第 ${w} 波・${theme.midBossTitle}`;
-      hint = theme.midBossHint;
+      hint = w >= 4 ? `${theme.midBossHint}（空中天燈奇兵來襲！）` : theme.midBossHint;
     } else if (isFinalBoss) {
       const vanguardType = map.id === 'chibi' ? 'rattan_armor' : 'iron_cavalry';
-      const vanguardCount = diff.id === 'hell' ? 9 : diff.id === 'hard' ? 7 : diff.id === 'normal' ? 6 : 4;
+      const vanguardCount = Math.round((diff.id === 'hell' ? 9 : diff.id === 'hard' ? 7 : diff.id === 'normal' ? 6 : 4) * waveBoost);
       const supportType = map.id === 'wuzhang' ? 'shaman' : 'flag_bearer';
-      const supportCount = diff.id === 'hell' ? 4 : diff.id === 'hard' ? 3 : 2;
-      const priestCount = diff.id === 'hell' ? 4 : diff.id === 'hard' ? 3 : 2;
+      const supportCount = Math.round((diff.id === 'hell' ? 4 : diff.id === 'hard' ? 3 : 2) * waveBoost);
+      const priestCount = Math.round((diff.id === 'hell' ? 4 : diff.id === 'hard' ? 3 : 2) * waveBoost);
       const heavyPrimary = map.id === 'wuzhang' ? 'ram' : 'elephant';
       const heavySecondary = map.id === 'wuzhang' ? 'elephant' : 'ram';
 
       groups.push(makeGroup(map, vanguardType, vanguardCount, scaledInterval(vanguardType, intervalMult), 0, 0));
       groups.push(makeGroup(map, supportType, supportCount, scaledInterval(supportType, intervalMult, 2.0), 1, 1.0));
       groups.push(makeGroup(map, 'yellow_priestess', priestCount, scaledInterval('yellow_priestess', intervalMult, 2.0), 0, 1.8));
-      groups.push(makeGroup(map, heavyPrimary, diff.id === 'hell' ? 3 : diff.id === 'hard' ? 2 : 1, scaledInterval(heavyPrimary, intervalMult), 1, 2.6));
+      groups.push(makeGroup(map, heavyPrimary, Math.round((diff.id === 'hell' ? 3 : diff.id === 'hard' ? 2 : 1) * waveBoost), scaledInterval(heavyPrimary, intervalMult), 1, 2.6));
       if (diff.id === 'hard' || diff.id === 'hell') {
-        groups.push(makeGroup(map, heavySecondary, diff.id === 'hell' ? 2 : 1, scaledInterval(heavySecondary, intervalMult), 0, 3.4));
+        groups.push(makeGroup(map, heavySecondary, Math.round((diff.id === 'hell' ? 2 : 1) * waveBoost), scaledInterval(heavySecondary, intervalMult), 0, 3.4));
+      }
+      if (w >= 4) {
+        const skyCount = Math.round((diff.id === 'hell' ? 5 : diff.id === 'hard' ? 4 : 3) * waveBoost);
+        groups.push(makeGroup(map, 'sky_scout', skyCount, scaledInterval('sky_scout', intervalMult), 1, 2.8));
       }
       if (diff.id === 'hell' && map.id === 'hulao_pass') {
         groups.push(makeGroup(map, finalBossId, 2, scaledInterval(finalBossId, intervalMult, 6.2), 0, 3.0));
@@ -416,7 +447,7 @@ export function buildWavesForDifficulty(map, diff, trialId = null) {
         }
       }
       title = `第 ${w} 波・${theme.finalTitle}`;
-      hint = theme.finalHint;
+      hint = w >= 4 ? `${theme.finalHint}（空中天燈奇兵來襲！）` : theme.finalHint;
     } else {
       let mainPool;
       if (p >= 0.65) {
@@ -432,8 +463,16 @@ export function buildWavesForDifficulty(map, diff, trialId = null) {
       let g2Type = pickFromPool(mainPool, w, 1);
       if (g2Type === g1Type) g2Type = pickFromPool(theme.mid, w + 1, 2);
 
-      groups.push(makeGroup(map, g1Type, countScale(g1Type, baseCount, 1.0), scaledInterval(g1Type, intervalMult), w % 2, 0));
-      groups.push(makeGroup(map, g2Type, countScale(g2Type, baseCount, 0.78), scaledInterval(g2Type, intervalMult), w + 1, 1.3));
+      groups.push(makeGroup(map, g1Type, Math.round(countScale(g1Type, baseCount, 1.0) * waveBoost), scaledInterval(g1Type, intervalMult), w % 2, 0));
+      groups.push(makeGroup(map, g2Type, Math.round(countScale(g2Type, baseCount, 0.78) * waveBoost), scaledInterval(g2Type, intervalMult), w + 1, 1.3));
+
+      const hintTypes = [g1Type, g2Type];
+      if (w >= 4) {
+        const skyBase = 2 + Math.floor((w - 3) * 0.75) + (diff.id === 'hell' ? 2 : diff.id === 'hard' ? 1 : 0);
+        const skyCount = Math.min(10, Math.max(2, Math.round(skyBase * waveBoost)));
+        groups.push(makeGroup(map, 'sky_scout', skyCount, scaledInterval('sky_scout', intervalMult), w % 2, 1.6));
+        hintTypes.push('sky_scout');
+      }
 
       const isGold = w % 4 === 0;
       if (isGold) {
@@ -443,19 +482,19 @@ export function buildWavesForDifficulty(map, diff, trialId = null) {
       if (isLateWave) {
         const heavy = map.id === 'chibi' ? 'elephant' : (w % 2 === 0 ? 'elephant' : 'ram');
         const escort = w % 2 === 0 ? 'yellow_priestess' : 'flag_bearer';
-        const heavyCount = diff.id === 'hell' ? 3 : diff.id === 'hard' ? 2 : 1;
-        const escortCount = diff.id === 'hell' ? 3 : 2;
+        const heavyCount = Math.round((diff.id === 'hell' ? 3 : diff.id === 'hard' ? 2 : 1) * waveBoost);
+        const escortCount = Math.round((diff.id === 'hell' ? 3 : 2) * waveBoost);
         groups.push(makeGroup(map, heavy, heavyCount, scaledInterval(heavy, intervalMult), 0, 2.8));
         groups.push(makeGroup(map, escort, escortCount, scaledInterval(escort, intervalMult), 1, 2.2));
       }
       if (trialId && p > 0.55) {
         // 史實試煉詞綴加成：額外派出一名精英副官隊伍增添張力
         const trialEscort = map.id === 'chibi' ? 'rattan_armor' : map.id === 'changban' ? 'shadow_assassin' : 'flag_bearer';
-        groups.push(makeGroup(map, trialEscort, trialEscort === 'flag_bearer' ? 1 : 3, scaledInterval(trialEscort, intervalMult), w + 1, 2.6));
+        groups.push(makeGroup(map, trialEscort, trialEscort === 'flag_bearer' ? 1 : Math.round(3 * waveBoost), scaledInterval(trialEscort, intervalMult), w + 1, 2.6));
       }
 
       title = buildTitleFromTypes(w, g1Type, g2Type, isGold);
-      hint = buildHintForTypes(theme, [g1Type, g2Type], w);
+      hint = buildHintForTypes(theme, hintTypes, w);
     }
 
     const decreeAfter = !isFinalBoss && ((w % 3 === 0) || isMidBoss);
